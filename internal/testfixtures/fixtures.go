@@ -7,6 +7,8 @@ package testfixtures
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/color"
 	"image/color/palette"
@@ -90,4 +92,32 @@ func Text() []byte { return []byte("hello, world\nsecond line — ünïcode\n") 
 // AppendZIP returns b with a ZIP archive appended (polyglot-style).
 func AppendZIP(b []byte) []byte {
 	return append(append([]byte{}, b...), ZIP([2]string{"payload.txt", "benign test payload"})...)
+}
+
+// PixelBombPNG returns a structurally valid PNG (correct CRCs) whose IHDR declares
+// w×h pixels while carrying almost no data: a header-level decompression bomb.
+func PixelBombPNG(w, h uint32) []byte {
+	chunk := func(typ string, data []byte) []byte {
+		var b bytes.Buffer
+		_ = binary.Write(&b, binary.BigEndian, uint32(len(data)))
+		b.WriteString(typ)
+		b.Write(data)
+		_ = binary.Write(&b, binary.BigEndian, crc32.ChecksumIEEE(append([]byte(typ), data...)))
+		return b.Bytes()
+	}
+	ihdr := binary.BigEndian.AppendUint32(nil, w)
+	ihdr = binary.BigEndian.AppendUint32(ihdr, h)
+	ihdr = append(ihdr, 8, 2, 0, 0, 0) // 8-bit RGB
+	out := []byte("\x89PNG\r\n\x1a\n")
+	out = append(out, chunk("IHDR", ihdr)...)
+	out = append(out, chunk("IDAT", []byte{0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01})...)
+	return append(out, chunk("IEND", nil)...)
+}
+
+// LargeGrayPNG returns a w×h all-zero grayscale PNG: tiny on disk, w*h*5 bytes once
+// decoded and converted to NRGBA (a decompression bomb within dimension limits).
+func LargeGrayPNG(w, h int) []byte {
+	var b bytes.Buffer
+	_ = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&b, image.NewGray(image.Rect(0, 0, w, h)))
+	return b.Bytes()
 }
