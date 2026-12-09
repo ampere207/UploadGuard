@@ -1,0 +1,39 @@
+profile: media
+version: 7
+max_input_bytes: 10485760
+sync_max_bytes: 10485760
+on_declared_type_mismatch: warn        # warn | reject
+allowed_types: [image/jpeg, image/png, image/gif, image/webp, image/svg+xml]
+
+sandbox:
+  memory_max: 256Mi
+  cpu_seconds: 5
+  wall_seconds: 10
+  pids_max: 16
+  output_max_bytes: 8388608
+
+image:
+  max_width: 8192
+  max_height: 8192
+  max_pixels: 40000000
+  gif_mode: first_frame                 # first_frame | reject_animated
+  max_frames: 300                       # pre-scan cap even in first_frame mode
+  output: auto                          # auto | png | jpeg
+  jpeg_quality: 88
+  apply_exif_orientation: true
+  resize:
+    max_long_edge: 2048
+    variants: [512, 128]
+
+svg:
+  mode: rasterize                       # rasterize | sanitize
+  raster_size: 1024
+  max_bytes: 1048576
+  max_depth: 32
+  max_tokens: 50000
+
+serving:
+  access: public                        # public | private
+  disposition: inline
+forensics:
+  retain_rejected: false

@@ -1,0 +1,37 @@
+profile: ai_ingest
+version: 2
+max_input_bytes: 52428800
+allowed_types:
+  - application/pdf
+  - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+  - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+  - text/csv
+  - text/plain
+  - text/markdown
+  - image/jpeg
+  - image/png
+  - application/zip
+
+sandbox: { memory_max: 768Mi, cpu_seconds: 30, wall_seconds: 45, pids_max: 32, output_max_bytes: 26214400 }
+
+archive:
+  max_depth: 1
+  max_entries: 200
+  max_total_uncompressed: 209715200
+  max_entry_uncompressed: 52428800
+  max_ratio: 100
+  mode: drop_disallowed                 # strict | drop_disallowed
+
+pdf: { mode: strict_validate, max_pages: 300, extract_text: true, detect_hidden_text: true }
+ooxml: { reject_macros: true, reject_external_rels: true, external_hyperlinks: flag }
+spreadsheet: { max_cells: 2000000, include_hidden_sheets: false, values_only: true }
+text: { strip_invisible_unicode: true, normalize: NFC, defang_external_images: true }
+image: { max_pixels: 40000000, downscale_long_edge: 2048 }
+
+ingest:
+  emit_envelope: true
+  injection_risk:
+    weights: { instruction_override_phrase: 0.35, role_marker: 0.25, hidden_content: 0.30, exfil_url_pattern: 0.20 }
+    review_threshold: 0.6
+    reject_threshold: 0.9               # set >1.0 to never auto-reject
+serving: { access: none }

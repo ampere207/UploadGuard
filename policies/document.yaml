@@ -1,0 +1,26 @@
+profile: document
+version: 3
+max_input_bytes: 26214400
+on_declared_type_mismatch: reject
+allowed_types: [image/jpeg, image/png, application/pdf]
+
+sandbox: { memory_max: 512Mi, cpu_seconds: 20, wall_seconds: 30, pids_max: 32, output_max_bytes: 52428800 }
+
+image:
+  max_pixels: 60000000
+  min_long_edge_preserve: 1500
+  output: auto
+
+pdf:
+  mode: strict_validate                 # strict_validate | rasterize
+  max_pages: 50
+  max_objects: 200000
+  max_decompressed_bytes: 209715200
+  max_incremental_updates: 5
+  reject_encrypted: true
+  uri_actions: flag                     # allow | flag | reject
+  rasterize_dpi: 150
+  emit_integrity_signals: true
+
+serving: { access: private, disposition: attachment, url_ttl_seconds: 120 }
+forensics: { retain_rejected: true, retention_days: 30 }
