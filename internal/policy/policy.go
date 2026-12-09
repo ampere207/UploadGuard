@@ -257,6 +257,16 @@ func (p *Policy) allows(types ...string) bool {
 // Allows reports whether MIME type t is in the allowlist.
 func (p *Policy) Allows(t string) bool { return p.allows(t) }
 
+// AllowsDetected reports whether a detected type is allowed. The detector reports all
+// UTF-8 text as text/plain because TXT, CSV and Markdown cannot be told apart
+// structurally, so text/plain is allowed if any text type is (ADR 0001).
+func (p *Policy) AllowsDetected(t string) bool {
+	if t == detect.TypeText {
+		return p.allows(detect.TypeText, detect.TypeCSV, detect.TypeMarkdown)
+	}
+	return p.allows(t)
+}
+
 func bptr(b bool) *bool { return &b }
 
 func setInt(v *int, d int) {

@@ -53,6 +53,9 @@ services:
       minio: { condition: service_healthy }
     environment:
       MC_HOST_ug: http://${UG_MINIO_USER:-uploadguard}:${UG_MINIO_PASSWORD:-uploadguard-dev-secret}@minio:9000
+      UG_API_S3_SECRET_KEY: ${UG_API_S3_SECRET_KEY:-ug-api-dev-secret}
+      UG_ORCH_S3_SECRET_KEY: ${UG_ORCH_S3_SECRET_KEY:-ug-orchestrator-dev-secret}
+    volumes: ["./minio:/policies:ro"]
     entrypoint: ["/bin/sh", "-c"]
     command:
       - |
@@ -60,6 +63,20 @@ services:
         for b in ug-quarantine ug-clean ug-forensics; do
           mc mb --ignore-existing ug/$$b
           mc anonymous set private ug/$$b
+        done
+        # Least-privilege principals (spec §8.2): only ug-orchestrator can write ug-clean.
+        mc admin policy create ug ug-api /policies/ug-api.json
+        mc admin policy create ug ug-orchestrator /policies/ug-orchestrator.json
+        mc admin user add ug ug-api "$$UG_API_S3_SECRET_KEY"
+        mc admin user add ug ug-orchestrator "$$UG_ORCH_S3_SECRET_KEY"
+        mc admin policy attach ug ug-api --user ug-api >/dev/null 2>&1 || true
+        mc admin policy attach ug ug-orchestrator --user ug-orchestrator >/dev/null 2>&1 || true
+        for u in ug-api ug-orchestrator; do
+          info=$$(mc admin user info ug $$u)
+          case "$$info" in
+            *"PolicyName: $$u"*) echo "principal $$u ok" ;;
+            *) echo "policy not attached to $$u" >&2; exit 1 ;;
+          esac
         done
         mc ls ug
     restart: "no"
