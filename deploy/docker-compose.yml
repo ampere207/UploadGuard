@@ -1,0 +1,74 @@
+# Local dev stack (spec §16.1). Data services bind to 127.0.0.1 only, so a scan of
+# Ubuntu's eth0 IP from Kali must not see them. Credentials are dev-only defaults;
+# override via a git-ignored .env file. Host ports default to 55432/56379/59000/59001
+# to avoid clashing with host-native Postgres/Redis.
+name: uploadguard
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${UG_PG_USER:-uploadguard}
+      POSTGRES_PASSWORD: ${UG_PG_PASSWORD:-uploadguard-dev}
+      POSTGRES_DB: ${UG_PG_DB:-uploadguard}
+    ports: ["127.0.0.1:${UG_PG_PORT:-55432}:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["127.0.0.1:${UG_REDIS_PORT:-56379}:6379"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  minio:
+    # minio/minio and quay.io/minio are no longer publicly pullable; Chainguard ships a
+    # maintained build (server + mc, non-root uid 65532).
+    image: cgr.dev/chainguard/minio:latest
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${UG_MINIO_USER:-uploadguard}
+      MINIO_ROOT_PASSWORD: ${UG_MINIO_PASSWORD:-uploadguard-dev-secret}
+    ports: ["127.0.0.1:${UG_MINIO_PORT:-59000}:9000", "127.0.0.1:${UG_MINIO_CONSOLE_PORT:-59001}:9001"]
+    volumes: [miniodata:/data]
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # One-shot bootstrap: creates the three buckets and blocks anonymous access.
+  minio-init:
+    image: cgr.dev/chainguard/minio:latest
+    depends_on:
+      minio: { condition: service_healthy }
+    environment:
+      MC_HOST_ug: http://${UG_MINIO_USER:-uploadguard}:${UG_MINIO_PASSWORD:-uploadguard-dev-secret}@minio:9000
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        for b in ug-quarantine ug-clean ug-forensics; do
+          mc mb --ignore-existing ug/$$b
+          mc anonymous set private ug/$$b
+        done
+        mc ls ug
+    restart: "no"
+    profiles: ["init"]
+
+  # App services arrive in later phases (ug-api and ug-serve will bind 0.0.0.0;
+  # ug-orchestrator stays internal).
+
+volumes:
+  pgdata:
+  redisdata:
+  miniodata:
