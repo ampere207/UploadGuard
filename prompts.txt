@@ -1,0 +1,169 @@
+You are a senior Go security engineer helping me build UploadGuard, a fail-closed
+file-upload trust-boundary service. The complete specification is in
+`upload_guard-specs.md` in the repository root. Read the whole file before writing
+any code. It is the source of truth for architecture, naming, reason codes,
+policies, and the build plan.
+
+## How we will work
+- We build in the phases defined in spec §17. This session covers PHASE 0 ONLY.
+  Do not start later phases, even partially.
+- Before writing code, give me a short plan: files you will create, key types and
+  interfaces, and any place where the spec is ambiguous or where you believe it
+  is technically wrong. Wait for my confirmation before implementing.
+- If a library API or Go stdlib feature in the spec doesn't exist or behaves
+  differently than described (e.g., os.Root, SysProcAttr.UseCgroupFD, pdfcpu,
+  excelize, go-landlock, go-seccomp-bpf), tell me and propose an alternative.
+  Do not silently work around it or invent APIs.
+- Work in small, reviewable steps. After each step, run `go build ./...`,
+  `go vet ./...`, and the relevant tests, and show me the results.
+- Commit-sized chunks with conventional commit messages (feat:, test:, chore:, docs:).
+
+## Non-negotiable engineering rules (apply to every phase)
+1. Fail closed: any error, unknown type, ambiguity, or limit breach → REJECTED
+   with a reason code from spec §8.9. Never default to accepting.
+2. Never trust user-supplied filename, extension, or Content-Type for decisions.
+3. Every reader of untrusted data is bounded (byte counters / io.LimitReader,
+   depth limits, count limits). No unbounded loops over attacker-controlled data.
+4. No deep parsing of untrusted content outside the sandboxed worker (the sandbox
+   arrives in Phase 1; in Phase 0 only the lightweight structural walkers in
+   internal/detect run in-process, and they must be strictly bounded).
+5. Never log file contents, extracted text, or secrets.
+6. Every function that handles untrusted input gets table-driven tests,
+   including malformed, truncated, and adversarial cases.
+7. Go 1.24+, standard library first, minimal dependencies. Justify every new
+   dependency in one line.
+8. Use log/slog for structured logging. No panics in library code; return errors.
+
+## Phase 0 scope (spec §17, "Phase 0: Foundations")
+1. Repository skeleton exactly as in spec §12 (empty packages may contain a doc.go).
+2. Makefile with targets: build, test, lint (go vet + staticcheck if available),
+   fuzz-short, compose-up, compose-down, migrate.
+3. deploy/docker-compose.yml with postgres, redis, minio plus a bootstrap job that
+   creates the ug-quarantine, ug-clean, and ug-forensics buckets. App services can
+   be stubbed for now.
+4. SQL migrations for the data model in spec §9 (use a simple migration tool or
+   plain numbered .sql files plus a tiny runner; justify the choice).
+5. internal/policy:
+   - Structs matching spec §11, loaded from YAML with unknown-field rejection.
+   - Validation (positive limits, allowed types from a known set, enum values).
+   - Global maximums plus "tenant overrides may only tighten" enforcement.
+   - The three policy files from spec §11 in policies/.
+6. internal/verdict: Verdict type, all reason codes from spec §8.9 as constants
+   with descriptions, and the Result struct from spec §8.7.
+7. internal/detect:
+   - Signature table (JPEG, PNG, GIF, WebP, PDF, ZIP, OOXML detection via
+     [Content_Types].xml, SVG candidate, UTF-8 text).
+   - Bounded structural walkers: PNG chunk walk (CRC check, IHDR first, IEND last,
+     no trailing bytes), JPEG marker walk to EOI, GIF block walk with frame count.
+   - Ambiguity scanner: secondary container signatures in unexpected positions
+     → UG-TYPE-002.
+   - Inputs: first 4 KB, last 64 KB, size. Never filename or declared type.
+8. cmd/ugctl with two commands:
+   - `ugctl policy lint <file>`: validates and prints effective limits.
+   - `ugctl scan <file> --profile <name>`: prints detected type, structural
+     validation result, and allow/deny decision with reason codes as JSON.
+9. Tests:
+   - Table-driven tests for every walker using small fixtures generated in test
+     code (valid, truncated, trailing data, corrupted CRC, polyglot-style
+     appended container, wrong magic).
+   - Fuzz targets FuzzDetect and FuzzPNGWalk asserting: no panic, bounded time,
+     and the result is always either a known type or a REJECTED reason code.
+   - Policy tests: unknown keys rejected, tenant loosening rejected.
+10. README.md stub: project one-liner, the architecture diagram from spec §7.1,
+    and how to run Phase 0.
+
+## Phase 0 acceptance criteria (show me evidence for each)
+- `make build test lint` passes cleanly.
+- `make fuzz-short` runs each fuzz target for 30s without failures.
+- `ugctl scan` correctly identifies valid PNG/JPEG/GIF fixtures, and rejects a PNG
+  with trailing bytes, a PNG with an appended ZIP, and a text file renamed to .jpg,
+  each with the correct reason code.
+- `ugctl policy lint policies/media.yaml` prints effective limits;
+  a policy with an unknown key fails with a clear error.
+- `make compose-up` starts postgres, redis, and minio, and the buckets exist.
+
+Start by reading the spec and giving me your Phase 0 plan plus any spec issues
+you found.
+
+
+
+-------------------------------------------------------------------------
+-------------------------------------------------------------------------
+
+
+
+Continue UploadGuard. Re-read upload_guard-specs.md §8.3, §8.6, §8.7.1, §14.5, §17
+(Phase 1). The engineering rules from the kickoff still apply. Implement ONLY
+Phase 1: the ug-worker single-shot process with the exact startup hardening order
+(rlimits → no_new_privs → Landlock → seccomp TSYNC → then read input), per-job
+cgroup v2 with memory/pids/cpu limits, fd passing, wall-clock kill via cgroup.kill
+or process-group SIGKILL, the canary selftest handler, the image handler, and the
+orchestrator pipeline with TB3 result validation and promotion to the clean bucket.
+First check my machine supports what we need (cgroup v2, unprivileged user
+namespaces, Landlock ABI version, kernel version), report the results, and propose
+fallbacks for anything missing. The orchestrator must refuse to process jobs if the
+selftest fails. Plan first, then implement step by step with tests.
+
+
+
+
+-------------------------------------------------------------------------
+-------------------------------------------------------------------------
+
+
+
+
+Continue UploadGuard, Phase 2 only (spec §8.1, §8.2, §8.7.2, §8.7.4, §8.10, §10).
+Implement ug-api (sync multipart via streaming MultipartReader with part and header
+caps, presigned POST with content-length-range, API keys with scopes, Redis token
+bucket rate limiting, idempotency), the SVG handler (rasterize mode via resvg inside
+the sandbox, plus sanitize mode that rebuilds from an allowlist and rejects any
+DOCTYPE/ENTITY), the ZIP handler (no extraction to disk, local/central header
+consistency check, canonical re-pack), and ug-serve with the exact header policy and
+HMAC-signed URLs. Include the sanitize idempotence test and the Burp-style multipart
+tampering cases as Go integration tests. Plan first.
+
+
+
+-------------------------------------------------------------------------
+-------------------------------------------------------------------------
+
+
+
+
+Continue UploadGuard, Phase 3 only (spec §8.7.3, §8.7.5, §8.7.6, §8.8). Implement
+PDF strict_validate (full object-graph walk after name normalization, reject list
+from the spec, integrity signals, metadata stripping on rewrite) and rasterize mode
+(poppler in the sandbox, rebuild with pdfcpu), the text/CSV/Markdown handlers, and
+the Ingest Envelope builder: invisible Unicode stripping, PDF render-mode-3 and
+off-page text detection, DOCX w:vanish, XLSX hidden/veryHidden sheets with values
+only, defanging external markdown images, and explainable injection-risk scoring.
+Before coding, verify pdfcpu and excelize support what we need and tell me where
+they don't. Plan first.
+
+
+
+
+-------------------------------------------------------------------------
+-------------------------------------------------------------------------
+
+
+
+
+Continue UploadGuard, Phase 4 only (spec §14, §16.3, §17). Build eval/corpus generators
+(benign test content only; e.g., alert-style test scripts and dummy example.invalid URLs),
+the manifest-driven eval runner with confusion matrix, fuzz targets with the properties
+in §14.2, the chromedp execution oracle (including the control run against unsanitized
+originals), resource tests, and the generated REPORT.md.
+
+Verification tools are NOT installed on this Ubuntu host. Burp, Nmap, and
+Wireshark/tcpdump run from my Kali WSL machine (spec §16.3). So:
+1. Before anything else, confirm that only ug-api and ug-serve bind to 0.0.0.0 and
+   that Postgres, Redis, MinIO, /metrics, and the orchestrator are loopback-only or on
+   the internal Docker network. Fix the compose file and configs if not.
+2. Write docs/evidence/VERIFICATION.md: a step-by-step runbook I will execute FROM KALI,
+   containing exact commands (nmap with -oA output, tcpdump capture filters, which
+   corpus files to upload during the capture), the Burp test-case list mapped to the
+   Go integration tests, expected results for each step, and where to save each
+   artifact.
+3. Then help me write docs/threat-model.md and the ADRs from spec §7.5.
