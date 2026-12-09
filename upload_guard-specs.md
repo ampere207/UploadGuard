@@ -489,6 +489,7 @@ ug-worker --handler=image --job=<id>
   fd 2: log pipe (capped at 256 KB)
   fd 3: input file (opened O_RDONLY by orchestrator)
   fd 4: output file (opened O_WRONLY|O_CREAT|O_EXCL by orchestrator, in job dir)
+  fd 5…: one additional output per variant (e.g. w512, w128), same flags (ADR 0002)
   env : minimal (GOMEMLIMIT, GOMAXPROCS=1, LANG=C) — no secrets, no credentials
 ```
 
@@ -498,7 +499,7 @@ ug-worker --handler=image --job=<id>
 |---|---|---|
 | Namespaces | `SysProcAttr.Cloneflags` | `CLONE_NEWUSER` (rootless, map to nobody), `CLONE_NEWNET` (empty: loopback only, down), `CLONE_NEWNS`, `CLONE_NEWPID`, `CLONE_NEWIPC`, `CLONE_NEWUTS` |
 | cgroup v2 | Per-job cgroup `/sys/fs/cgroup/uploadguard/job-<id>`, attached at spawn via `SysProcAttr.UseCgroupFD` / `CgroupFD` (Go 1.20+) | `memory.max` (e.g., 256M media / 512M document), `memory.swap.max=0`, `pids.max=16`, `cpu.max` (e.g., `100000 100000` = 1 CPU) |
-| rlimits | Set by the worker at startup before reading input | `RLIMIT_CPU` (s), `RLIMIT_NOFILE=16`, `RLIMIT_FSIZE` (output cap), `RLIMIT_CORE=0`, `RLIMIT_NPROC` |
+| rlimits | Set by the worker at startup before reading input | `RLIMIT_CPU` (s), `RLIMIT_NOFILE=16`, `RLIMIT_FSIZE` (output cap), `RLIMIT_CORE=0`. Not `RLIMIT_NPROC`: it counts all processes of the mapped host uid; `pids.max` is the cap (ADR 0002) |
 | Go runtime | Env | `GOMEMLIMIT` slightly below `memory.max` (GC pressure; the hard cap is the cgroup). Do **not** rely on `RLIMIT_AS`: the Go runtime reserves large virtual address ranges |
 | Privileges | `prctl(PR_SET_NO_NEW_PRIVS)` | Required for unprivileged seccomp; blocks setuid escalation |
 | Filesystem | Landlock (e.g., `github.com/landlock-lsm/go-landlock`) | Pure-Go handlers: no filesystem access at all (fds only). Native-tool handlers: read-only access to the tool binary and its libraries, read/write to a private scratch dir |
@@ -723,6 +724,7 @@ OOXML is ZIP, so all §8.7.4 checks apply first. Then:
 | UG-TYPE-002 | Ambiguous / polyglot structure |
 | UG-TYPE-003 | Type not allowed by profile |
 | UG-TYPE-004 | Unrecognized type |
+| UG-TYPE-005 | No handler available for detected type |
 | UG-IMG-001 | Dimensions / pixel count exceed limit |
 | UG-IMG-002 | Frame count exceeds limit |
 | UG-IMG-003 | Decode failure / corrupt image |
@@ -752,6 +754,7 @@ OOXML is ZIP, so all §8.7.4 checks apply first. Then:
 | UG-SBX-002 | Sandbox OOM |
 | UG-SBX-003 | Sandbox seccomp/landlock violation |
 | UG-SBX-004 | Invalid worker result (schema/type/hash) |
+| UG-SBX-005 | Sandbox process/thread limit exceeded (`pids.max`) |
 | UG-SYS-001 | Infrastructure failure after retries |
 
 ### 8.10 Serving layer (`ug-serve` or CDN configuration)
@@ -1234,7 +1237,7 @@ For each bomb and hang fixture, assert:
 
 ### 14.5 Sandbox escape tests
 
-The `canary` handler (built only with a `selftest` build tag) attempts network connect, file reads outside fds, `ptrace`, `mount`, `unshare`, fork bombs, and writes beyond `RLIMIT_FSIZE`. Every attempt must fail and produce the correct kill reason. It also attempts to **forge a result** (claiming `CLEAN` with a mismatched output type) to prove TB3 validation works (`UG-SBX-004`).
+The `canary` handler (built only with a `selftest` build tag, into a separate `ug-worker-canary` binary the orchestrator runs for its startup self-test; ADR 0002) attempts network connect, file reads outside fds, `ptrace`, `mount`, `unshare`, fork bombs, and writes beyond `RLIMIT_FSIZE`. Every attempt must fail and produce the correct kill reason. It also attempts to **forge a result** (claiming `CLEAN` with a mismatched output type) to prove TB3 validation works (`UG-SBX-004`).
 
 ### 14.6 Hands-on verification with security tools (run from Kali WSL)
 

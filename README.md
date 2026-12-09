@@ -46,8 +46,25 @@ results from an isolated site. The full specification is in [`upload_guard-specs
 
 ## Status
 
-Phase 0 (foundations) is done: repo skeleton, compose stack, migrations, policy engine, the bounded
-type detector, and `ugctl`. Spec clarifications are in [`docs/adr/0001-phase0-decisions.md`](docs/adr/0001-phase0-decisions.md).
+- **Phase 0** (foundations): skeleton, compose stack, migrations, policy engine, bounded detector, `ugctl`.
+- **Phase 1** (sandbox and image CDR): single-shot `ug-worker` (rlimits → no_new_privs → Landlock →
+  seccomp TSYNC → input), per-job cgroup v2, wall-clock kill, canary self-test, image CDR, and the
+  orchestrator pipeline with TB3 validation and promotion to `ug-clean`.
+
+Decisions: [ADR 0001](docs/adr/0001-phase0-decisions.md), [ADR 0002](docs/adr/0002-phase1-sandbox-decisions.md).
+
+## Running Phase 1
+
+The orchestrator needs a delegated cgroup v2 subtree. The Makefile runs it via
+`systemd-run --user --scope -p Delegate=yes`; without one, it refuses to process jobs.
+
+```bash
+make compose-up migrate
+make selftest                                     # canary probes; must report "ok": true
+go run ./eval/corpus/gen /tmp/ugfx
+make demo FILE=/tmp/ugfx/valid.png PROFILE=media  # → CLEAN, outputs in ug-clean
+make test-sandbox                                 # sandbox, resource and end-to-end tests
+```
 
 ## Running Phase 0
 

@@ -11,8 +11,8 @@ spec disagree, stop and ask. Never silently diverge.
 
 ## Current status
 <!-- Update this block at the end of every phase -->
-- Current phase: **Phase 0: Foundations** (spec §17), implemented; awaiting review
-- Completed phases: none
+- Current phase: **Phase 1: Sandbox and image CDR** (spec §17), implemented; awaiting review
+- Completed phases: Phase 0
 - Open spec deviations / decisions: see `docs/adr/`
 
 ## Commands
@@ -24,6 +24,10 @@ make fuzz-short     # each fuzz target for 30s
 make compose-up     # postgres, redis, minio (+ bucket bootstrap)
 make compose-down
 make migrate        # apply SQL migrations
+make workers        # CGO_ENABLED=0 ug-worker + ug-worker-canary, ug-orchestrator, ugctl into bin/
+make selftest       # sandbox self-test inside a delegated cgroup scope
+make test-sandbox   # sandbox/resource/e2e tests (needs compose-up + migrate)
+make demo FILE=x PROFILE=media   # ingest + process one file end to end
 go run ./cmd/ugctl scan <file> --profile <media|document|ai_ingest>
 go run ./cmd/ugctl policy lint <policy.yaml>
 ```
