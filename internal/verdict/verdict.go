@@ -38,6 +38,7 @@ const (
 	TypeAmbiguous        ReasonCode = "UG-TYPE-002"
 	TypeNotAllowed       ReasonCode = "UG-TYPE-003"
 	TypeUnrecognized     ReasonCode = "UG-TYPE-004"
+	TypeNoHandler        ReasonCode = "UG-TYPE-005"
 	ImgDimensions        ReasonCode = "UG-IMG-001"
 	ImgFrames            ReasonCode = "UG-IMG-002"
 	ImgCorrupt           ReasonCode = "UG-IMG-003"
@@ -67,6 +68,7 @@ const (
 	SbxOOM               ReasonCode = "UG-SBX-002"
 	SbxViolation         ReasonCode = "UG-SBX-003"
 	SbxInvalidResult     ReasonCode = "UG-SBX-004"
+	SbxPidsLimit         ReasonCode = "UG-SBX-005"
 	SysInfra             ReasonCode = "UG-SYS-001"
 )
 
@@ -76,6 +78,7 @@ var descriptions = map[ReasonCode]string{
 	TypeAmbiguous:        "Ambiguous / polyglot structure",
 	TypeNotAllowed:       "Type not allowed by profile",
 	TypeUnrecognized:     "Unrecognized type",
+	TypeNoHandler:        "No handler available for detected type",
 	ImgDimensions:        "Dimensions / pixel count exceed limit",
 	ImgFrames:            "Frame count exceeds limit",
 	ImgCorrupt:           "Decode failure / corrupt image",
@@ -105,6 +108,7 @@ var descriptions = map[ReasonCode]string{
 	SbxOOM:               "Sandbox OOM",
 	SbxViolation:         "Sandbox seccomp/landlock violation",
 	SbxInvalidResult:     "Invalid worker result (schema/type/hash)",
+	SbxPidsLimit:         "Sandbox process/thread limit exceeded",
 	SysInfra:             "Infrastructure failure after retries",
 }
 
@@ -148,6 +152,30 @@ type Result struct {
 	Signals    map[string]any `json:"signals,omitempty"`
 	Stats      Stats          `json:"stats"`
 }
+
+// OutputMeta describes one output file a worker claims to have written. Every
+// field is untrusted until checked at TB3 (internal/verdict/tb3).
+type OutputMeta struct {
+	Variant string `json:"variant"`
+	Type    string `json:"type"`
+	Size    int64  `json:"size"`
+	SHA256  string `json:"sha256"`
+	Width   int    `json:"width"`
+	Height  int    `json:"height"`
+}
+
+// WorkerResult is the JSON document a worker writes to stdout (fd 1), capped at
+// MaxWorkerResultBytes. It is untrusted until validated at TB3.
+type WorkerResult struct {
+	JobID          string       `json:"job_id"`
+	Handler        string       `json:"handler"`
+	HandlerVersion string       `json:"handler_version"`
+	Result         Result       `json:"result"`
+	Outputs        []OutputMeta `json:"outputs"`
+}
+
+// MaxWorkerResultBytes caps the worker result document (spec §8.3 step 7).
+const MaxWorkerResultBytes = 64 << 10
 
 // Reject builds a REJECTED result. At least one known code is required; otherwise
 // the result carries UG-SYS-001 so no rejection is ever reasonless.
