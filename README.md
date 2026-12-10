@@ -51,7 +51,12 @@ results from an isolated site. The full specification is in [`upload_guard-specs
   seccomp TSYNC → input), per-job cgroup v2, wall-clock kill, canary self-test, image CDR, and the
   orchestrator pipeline with TB3 validation and promotion to `ug-clean`.
 
-Decisions: [ADR 0001](docs/adr/0001-phase0-decisions.md), [ADR 0002](docs/adr/0002-phase1-sandbox-decisions.md).
+- **Phase 2** (API, storage flow, SVG, ZIP, serving): `ug-api` (streaming multipart, presigned POST,
+  API keys, rate limits, idempotency), Redis Streams queue, SVG sanitize/rasterize (resvg in the
+  sandbox), ZIP validation and canonical re-pack, `ug-serve` with the header policy and signed URLs.
+
+Decisions: [ADR 0001](docs/adr/0001-phase0-decisions.md), [ADR 0002](docs/adr/0002-phase1-sandbox-decisions.md),
+[ADR 0003](docs/adr/0003-phase2-api-svg-zip-serve.md).
 
 ## Running Phase 1
 
@@ -87,3 +92,20 @@ Default host ports are Postgres 55432, Redis 56379, MinIO 59000 (console 59001).
 `UG_PG_PORT`, `UG_REDIS_PORT`, `UG_MINIO_PORT` and `UG_MINIO_CONSOLE_PORT`.
 
 `ugctl scan` exit codes: 0 = allowed to the handler, 2 = rejected, 1 = usage or I/O error.
+
+## Running Phase 2
+
+Add `127.0.0.1 ugcontent.test app.test` to `/etc/hosts` (separate registrable test domains).
+
+```bash
+make compose-up migrate workers
+set -a; source deploy/dev.env; set +a
+bin/ugctl apikey create --tenant t_dev                      # prints the key once
+systemd-run --user --scope -p Delegate=yes bin/ug-orchestrator serve &
+bin/ug-api &    # 0.0.0.0:8080 (ops: 127.0.0.1:8090)
+bin/ug-serve &  # 0.0.0.0:8081
+curl -H "Authorization: Bearer $KEY" -F profile=media -F file=@photo.png http://127.0.0.1:8080/v1/files
+curl -H "Authorization: Bearer $KEY" "http://127.0.0.1:8080/v1/files/$FILE_ID/content-url"
+make test-integration   # Burp-style multipart tampering cases
+make test-sandbox       # sandbox, resource and end-to-end tests
+```

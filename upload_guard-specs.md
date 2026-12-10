@@ -566,7 +566,7 @@ Documented trade-offs: ICC profiles are dropped (minor color shifts for wide-gam
 
 **Mode `rasterize` (default for `media`):**
 1. Pre-validate (as below, in reject-only form) to fail fast on DTDs and size limits.
-2. Render with resvg (no scripting engine) inside the sandbox at policy dimensions → PNG.
+2. Sanitize (as below), then render the **sanitized** SVG with resvg (no scripting engine) inside the sandbox, fitted within `raster_size`×`raster_size` → PNG. resvg is exec'd by the worker under a native-tool Landlock/seccomp profile (ADR 0003).
 3. Re-run the raster image pipeline on the PNG (decode/re-encode) so the output is canonical.
 
 **Mode `sanitize` (opt-in, e.g., icon libraries):**
@@ -731,6 +731,7 @@ OOXML is ZIP, so all §8.7.4 checks apply first. Then:
 | UG-SVG-001 | DTD / entity declaration present |
 | UG-SVG-002 | Structural limits exceeded (depth/tokens) |
 | UG-SVG-003 | Disallowed content removed (informational, with SANITIZED) |
+| UG-SVG-004 | Malformed XML, non-SVG root, or disallowed processing instruction |
 | UG-PDF-001 | Active content present (JS/actions) |
 | UG-PDF-002 | Encrypted PDF |
 | UG-PDF-003 | Embedded files / rich media / XFA |
@@ -774,7 +775,7 @@ Content-Security-Policy: default-src 'none'; img-src 'self' data:; style-src 'un
 Cross-Origin-Resource-Policy: cross-origin        (images embedded by the app) | same-origin (private docs)
 Referrer-Policy: no-referrer
 X-Frame-Options: DENY                              (non-image types)
-Content-Disposition: inline (media images) | attachment; filename="<sanitized>" (documents, archives, SVG when not rasterized)
+Content-Disposition: inline (media images) | attachment; filename="<file_id>.<canonical ext>" (documents, archives, SVG when not rasterized; never user-derived, ADR 0003)
 ```
 
 The content server serves **only** from the clean bucket, never quarantine, and refuses any object whose DB status is not `CLEAN` or `SANITIZED` (optional check against an in-memory cache).
@@ -880,6 +881,7 @@ CREATE TABLE verdicts (
   sandbox_stats   JSONB,                   -- peak mem, cpu ms, wall ms, kill reason
   reprocess_of    BIGINT REFERENCES verdicts(id),
   is_current      BOOLEAN NOT NULL DEFAULT true,
+  outputs         JSONB NOT NULL DEFAULT '{}',  -- variant → {key, sha256, type, size} (migration 0002)
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE UNIQUE INDEX ON verdicts (file_id) WHERE is_current;

@@ -11,8 +11,8 @@ spec disagree, stop and ask. Never silently diverge.
 
 ## Current status
 <!-- Update this block at the end of every phase -->
-- Current phase: **Phase 1: Sandbox and image CDR** (spec §17), implemented; awaiting review
-- Completed phases: Phase 0
+- Current phase: **Phase 2: API, storage flow, SVG, ZIP, serving** (spec §17), implemented; awaiting review
+- Completed phases: Phase 0, Phase 1
 - Open spec deviations / decisions: see `docs/adr/`
 
 ## Commands
@@ -26,6 +26,8 @@ make compose-down
 make migrate        # apply SQL migrations
 make workers        # CGO_ENABLED=0 ug-worker + ug-worker-canary, ug-orchestrator, ugctl into bin/
 make selftest       # sandbox self-test inside a delegated cgroup scope
+make tools          # pinned resvg (version + sha256) into third_party/bin
+make test-integration # Burp-style API tampering tests (needs compose-up + migrate)
 make test-sandbox   # sandbox/resource/e2e tests (needs compose-up + migrate)
 make demo FILE=x PROFILE=media   # ingest + process one file end to end
 go run ./cmd/ugctl scan <file> --profile <media|document|ai_ingest>
