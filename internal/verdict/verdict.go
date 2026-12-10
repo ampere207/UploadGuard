@@ -51,6 +51,7 @@ const (
 	PDFEmbedded          ReasonCode = "UG-PDF-003"
 	PDFStreamBudget      ReasonCode = "UG-PDF-004"
 	PDFMalformed         ReasonCode = "UG-PDF-010"
+	PDFLimits            ReasonCode = "UG-PDF-005"
 	ZipUnsafeName        ReasonCode = "UG-ZIP-001"
 	ZipSpecialEntry      ReasonCode = "UG-ZIP-002"
 	ZipEncrypted         ReasonCode = "UG-ZIP-003"
@@ -61,7 +62,11 @@ const (
 	OOXMLActiveX         ReasonCode = "UG-OOXML-002"
 	OOXMLExternalRel     ReasonCode = "UG-OOXML-003"
 	OOXMLDDE             ReasonCode = "UG-OOXML-004"
+	OOXMLDTD             ReasonCode = "UG-OOXML-005"
+	OOXMLLimits          ReasonCode = "UG-OOXML-006"
+	OOXMLMalformed       ReasonCode = "UG-OOXML-007"
 	TxtEncoding          ReasonCode = "UG-TXT-001"
+	TxtLimits            ReasonCode = "UG-TXT-002"
 	AIInvisibleUnicode   ReasonCode = "UG-AI-001"
 	AIHiddenContent      ReasonCode = "UG-AI-002"
 	AIInjectionRisk      ReasonCode = "UG-AI-003"
@@ -92,6 +97,7 @@ var descriptions = map[ReasonCode]string{
 	PDFEmbedded:          "Embedded files / rich media / XFA",
 	PDFStreamBudget:      "Decompressed stream budget exceeded",
 	PDFMalformed:         "Malformed PDF",
+	PDFLimits:            "Page, object or incremental-update limit exceeded",
 	ZipUnsafeName:        "Unsafe entry name / path traversal",
 	ZipSpecialEntry:      "Symlink or special entry",
 	ZipEncrypted:         "Encrypted entry / unsupported method",
@@ -102,7 +108,11 @@ var descriptions = map[ReasonCode]string{
 	OOXMLActiveX:         "ActiveX / OLE embedding",
 	OOXMLExternalRel:     "Dangerous external relationship",
 	OOXMLDDE:             "DDE-style field code",
+	OOXMLDTD:             "DTD / entity declaration in an OOXML part",
+	OOXMLLimits:          "Spreadsheet or document limits exceeded",
+	OOXMLMalformed:       "Malformed OOXML part or package",
 	TxtEncoding:          "Invalid encoding / NUL bytes",
+	TxtLimits:            "Text line, row or cell limits exceeded",
 	AIInvisibleUnicode:   "Invisible Unicode removed (informational)",
 	AIHiddenContent:      "Hidden content detected",
 	AIInjectionRisk:      "High injection-risk score (REVIEW or REJECT per policy)",
