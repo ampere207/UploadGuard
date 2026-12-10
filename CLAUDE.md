@@ -11,8 +11,8 @@ spec disagree, stop and ask. Never silently diverge.
 
 ## Current status
 <!-- Update this block at the end of every phase -->
-- Current phase: **Phase 3: PDF and AI ingestion** (spec §17), implemented; awaiting review
-- Completed phases: Phase 0, Phase 1, Phase 2
+- Current phase: **Phase 4: evaluation and verification** (spec §14, §17), implemented
+- Completed phases: Phase 0, Phase 1, Phase 2, Phase 3
 - Open spec deviations / decisions: see `docs/adr/`
 
 ## Commands
@@ -43,10 +43,13 @@ Always run `make build test lint` before saying a task is done, and show the out
   docker-compose, or CI.
 - Services that must be reachable from Kali (`ug-api`, `ug-serve`) bind to `0.0.0.0` in dev.
   Everything else (Postgres, Redis, MinIO API/console, `/metrics`, orchestrator) binds to
-  `127.0.0.1` or stays on the internal Docker network, so Kali's scan of Ubuntu's `eth0` IP
+  `127.0.0.1` or stays on the internal Docker network, so Kali's scan of Ubuntu's routable IP
   proves the exposure model.
-- When writing verification instructions, target Ubuntu's `eth0` IP (`ip -4 addr show eth0`),
-  never `localhost`: WSL distros share a network stack, so loopback scans are misleading.
+- When writing verification instructions, target Ubuntu's routable IP, never `localhost`: WSL
+  distros share a network stack, so loopback scans are misleading. This host runs WSL in
+  **mirrored** networking mode (no `eth0`; the interface mirrors the Windows LAN adapter), so get
+  the IP from the default route: `ip -4 route get 1.1.1.1 | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}'`.
+  In mirrored mode, `0.0.0.0` binds are reachable from the LAN (subject to the Hyper-V firewall).
 
 ## Repository map (spec §12)
 - `cmd/`: `ug-api`, `ug-orchestrator`, `ug-worker`, `ug-serve`, `ugctl`

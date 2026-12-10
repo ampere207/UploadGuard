@@ -59,8 +59,15 @@ results from an isolated site. The full specification is in [`upload_guard-specs
   poppler), text/CSV/Markdown, OOXML validation with DOCX/XLSX extraction, and the AI Ingest Envelope
   (invisible Unicode, hidden PDF/DOCX/XLSX content, defanged images, explainable risk score).
 
+- **Phase 4** (evaluation): deterministic corpus (`make corpus`, 240 benign + 64 adversarial files with
+  a manifest), the manifest-driven eval runner with a confusion matrix (`make eval` →
+  [`eval/report/REPORT.md`](eval/report/REPORT.md)), fuzz properties (§14.2, `make fuzz-long`),
+  resource tests (`make test-sandbox`), the chromedp execution oracle (`make oracle`), the
+  [threat model](docs/threat-model.md) and the [verification runbook](docs/evidence/VERIFICATION.md).
+
 Decisions: [ADR 0001](docs/adr/0001-phase0-decisions.md), [ADR 0002](docs/adr/0002-phase1-sandbox-decisions.md),
-[ADR 0003](docs/adr/0003-phase2-api-svg-zip-serve.md), [ADR 0004](docs/adr/0004-phase3-pdf-ooxml-text-ingest.md).
+[ADR 0003](docs/adr/0003-phase2-api-svg-zip-serve.md), [ADR 0004](docs/adr/0004-phase3-pdf-ooxml-text-ingest.md),
+spec ADR-01…12 as [0005–0016](docs/adr/README.md), [ADR 0017](docs/adr/0017-phase4-evaluation-decisions.md).
 
 Phase 3 needs `poppler-utils` (`pdftoppm`, `pdftotext`) on the host; they run only inside the sandbox.
 Read an envelope with a key that has the `ingest:read` scope:
@@ -74,8 +81,8 @@ The orchestrator needs a delegated cgroup v2 subtree. The Makefile runs it via
 ```bash
 make compose-up migrate
 make selftest                                     # canary probes; must report "ok": true
-go run ./eval/corpus/gen /tmp/ugfx
-make demo FILE=/tmp/ugfx/valid.png PROFILE=media  # → CLEAN, outputs in ug-clean
+make corpus
+make demo FILE=eval/corpus/benign/gen/screenshots/screen_00.png PROFILE=media  # → CLEAN
 make test-sandbox                                 # sandbox, resource and end-to-end tests
 ```
 
@@ -89,9 +96,9 @@ make build test lint
 make fuzz-short                      # each fuzz target for 30s
 make compose-up                      # postgres, redis, minio + bucket bootstrap (127.0.0.1 only)
 make migrate                         # idempotent
-go run ./eval/corpus/gen /tmp/ugfx   # generate benign fixtures
-go run ./cmd/ugctl scan /tmp/ugfx/valid.png --profile media
-go run ./cmd/ugctl scan /tmp/ugfx/appended-zip.png --profile media   # REJECTED UG-TYPE-002
+make corpus                          # deterministic benign + adversarial corpus
+go run ./cmd/ugctl scan eval/corpus/benign/gen/screenshots/screen_00.png --profile media
+go run ./cmd/ugctl scan eval/corpus/adversarial/gen/polyglot/png_plus_zip.png --profile media   # REJECTED UG-TYPE-002
 go run ./cmd/ugctl policy lint policies/media.yaml
 make compose-down
 ```

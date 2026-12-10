@@ -454,7 +454,7 @@ Rules:
 
 **Approach:**
 1. **Signature table** with exact offsets (JPEG `FF D8 FF`, PNG 8-byte signature, GIF87a/89a, RIFF…WEBP, `%PDF-` at offset 0 (a prefix is treated as a polyglot, ADR 0001), ZIP local header `PK\x03\x04`, and so on).
-2. **Multiple-signature scan:** look for *additional* known container signatures at unexpected positions (for example, a ZIP end-of-central-directory record at the tail of a PNG, `%PDF` inside an image, HTML/script markers in image files). Any hit → `UG-TYPE-002 AMBIGUOUS`.
+2. **Multiple-signature scan** (structure-aware, ADR 0017): look for *additional* container signatures where another parser would honour them: `%PDF-` within the first 1024 bytes, a ZIP end-of-central-directory record whose comment ends exactly at EOF, RAR/7z signatures; and HTML/script/SVG markers inside image *metadata* only (JPEG APPn/COM segments, PNG ancillary chunks, GIF extension blocks, WebP non-image chunks), never in compressed pixel data where short byte sequences occur by chance. Any hit → `UG-TYPE-002 AMBIGUOUS`.
 3. **Structural validation** per candidate type:
    - PNG: chunk walk (length/CRC), `IHDR` first, `IEND` last, **no trailing bytes after IEND**.
    - JPEG: marker walk to EOI; trailing data after EOI → ambiguous (configurable to "strip", since CDR removes it anyway, but report).
@@ -466,7 +466,7 @@ Rules:
    - Text/CSV/MD: valid UTF-8 (BOM allowed and stripped), no NUL or C0 control bytes (except TAB/LF/CR/FF), line-length cap. Detected as `text/plain`; allowed if the profile allows any text type (ADR 0001).
    - Trailing data after any end marker → `UG-TYPE-002`; structural corruption → `UG-IMG-003`.
 4. **Allowlist check:** the detected type must be in `profile.allowed_types`.
-5. **Mismatch reporting:** if `declared_type` differs → reason `UG-TYPE-001` (reject or warn per policy; default reject for `document`, warn for `media`).
+5. **Mismatch reporting:** if `declared_type` differs (ignoring MIME parameters; `text/plain`, `text/csv` and `text/markdown` are one family, ADR 0017) → reason `UG-TYPE-001` (reject or warn per policy; default reject for `document`, warn for `media`).
 
 Lightweight structural checks run in the orchestrator because they are simple walkers with hard byte caps. **All deep parsing happens in workers.**
 
@@ -1252,9 +1252,9 @@ All attack-side verification runs from the **Kali WSL** host (see §16.3). The U
 
 | Tool (on Kali) | What to demonstrate | Evidence to save in `docs/evidence/` |
 |---|---|---|
-| **Burp Suite** | Proxy requests to `ug-api` on Ubuntu's `eth0` IP. Multipart tampering: spoofed `Content-Type`, filenames with path separators/NUL/Unicode/double extensions, oversized parts, many parts, malformed boundaries, chunked bodies, slow sends; replay of signed URLs after expiry; tampered URL signatures | Burp project file + screenshots; each case reproduced as a Go integration test in the repo |
+| **Burp Suite** | Proxy requests to `ug-api` on Ubuntu's routable IP. Multipart tampering: spoofed `Content-Type`, filenames with path separators/NUL/Unicode/double extensions, oversized parts, many parts, malformed boundaries, chunked bodies, slow sends; replay of signed URLs after expiry; tampered URL signatures | Burp project file + screenshots; each case reproduced as a Go integration test in the repo |
 | **tcpdump / Wireshark** | Capture on `any` (shared network stack) while Ubuntu processes the corpus subset with external references (SVG/PDF/OOXML): **zero** egress attributable to workers. Open the pcap in Kali's Wireshark for filtered screenshots | `.pcap` + screenshots |
-| **Nmap** | `nmap -sV -p- <ubuntu-eth0-ip>`: only `ug-api` and `ug-serve` exposed; Postgres, Redis, MinIO, and `/metrics` not reachable on that IP (bound to loopback or the internal Docker network only) | Nmap output (`-oA`) |
+| **Nmap** | `nmap -sV -p- <ubuntu-routable-ip>`: only `ug-api` and `ug-serve` exposed; Postgres, Redis, MinIO, and `/metrics` not reachable on that IP (bound to loopback or the internal Docker network only) | Nmap output (`-oA`) |
 
 ### 14.7 Metrics and targets (fill in measured values)
 
@@ -1308,9 +1308,9 @@ Notes:
 | **Kali WSL** | Attacker / verification host for Phase 4: Burp Suite, Nmap, Wireshark/tcpdump | Security tools only (pre-installed or via `apt`) |
 
 Notes:
-- WSL2 distros typically share one VM and network stack (verify: identical `eth0` IP in both). Consequences:
+- WSL2 distros typically share one VM and network stack (verify: identical routable IP in both). In NAT mode the interface is `eth0`; in **mirrored** mode (`networkingMode=mirrored` in `.wslconfig`) it mirrors the Windows LAN adapter (e.g. `eth4`) and `0.0.0.0` binds are reachable from the LAN, subject to the Hyper-V firewall. Always take the IP from the default route (`ip -4 route get 1.1.1.1`), not from a hard-coded interface name. Consequences:
   - Kali can reach UploadGuard services and capture their traffic directly, so no tools need to be installed in Ubuntu.
-  - **Exposure scans must target Ubuntu's `eth0` IP, not `127.0.0.1`.** Loopback is shared and would show services that are intentionally private. Services bound only to `127.0.0.1` correctly do not appear on the `eth0` IP.
+  - **Exposure scans must target Ubuntu's routable IP, not `127.0.0.1`.** Loopback is shared and would show services that are intentionally private. Services bound only to `127.0.0.1` correctly do not appear on the routable IP.
   - Do not scan Docker bridge subnets directly; they are reachable from the shared stack and would give misleading results.
   - Limitation (document in the report): this is not a fully external vantage point. For an additional external check, optionally scan the WSL IP from the Windows host or another device on the LAN.
 - Burp (GUI) runs from Kali via WSLg or Win-KeX. If GUI apps aren't available, run Burp on Windows instead; it can still reach WSL services.
