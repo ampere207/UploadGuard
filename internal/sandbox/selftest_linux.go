@@ -72,10 +72,10 @@ var selftestLimits = Limits{MemoryMax: 64 << 20, PidsMax: 16, CPUSeconds: 1, Wal
 
 // SelfTest runs every canary probe through the same spawn path and TB3 validator as
 // real jobs. The orchestrator must refuse to process jobs unless Report.OK.
-// toolBin is the native tool (resvg) whose exec profile is probed; it must exist.
-func SelfTest(ctx context.Context, m *Manager, canaryBin, toolBin, workDir string) Report {
+// tools are the native tools (resvg, pdftoppm, …) whose exec profiles are probed;
+// each must exist, and the exec probes run once per tool.
+func SelfTest(ctx context.Context, m *Manager, canaryBin string, tools []string, workDir string) Report {
 	rep := Report{}
-	toolBin = filepath.Clean(toolBin)
 	if m == nil {
 		rep.Error = "sandbox manager unavailable"
 		return rep
@@ -91,19 +91,35 @@ func SelfTest(ctx context.Context, m *Manager, canaryBin, toolBin, workDir strin
 		rep.Error = "canary binary missing"
 		return rep
 	}
-	if st, err := os.Stat(toolBin); err != nil || !filepath.IsAbs(toolBin) || st.Mode()&0o111 == 0 {
-		rep.Error = "native tool (resvg) missing or not executable"
+	if len(tools) == 0 {
+		rep.Error = "no native tools configured"
 		return rep
 	}
+	for i, t := range tools {
+		tools[i] = filepath.Clean(t)
+		if st, err := os.Stat(tools[i]); err != nil || !filepath.IsAbs(tools[i]) || st.Mode()&0o111 == 0 {
+			rep.Error = "native tool missing or not executable: " + filepath.Base(tools[i])
+			return rep
+		}
+	}
 	rep.OK = true
-	for _, p := range probes {
-		got, wall, err := runProbe(ctx, m, canaryBin, toolBin, workDir, p)
+	record := func(name string, p probe, tool string) {
+		got, wall, err := runProbe(ctx, m, canaryBin, tool, workDir, p)
 		if err != nil {
 			got = "error: " + err.Error()
 		}
 		pass := err == nil && contains(p.want, got)
 		rep.OK = rep.OK && pass
-		rep.Probes = append(rep.Probes, ProbeResult{Probe: p.name, Want: strings.Join(p.want, "|"), Got: got, Pass: pass, WallMS: wall})
+		rep.Probes = append(rep.Probes, ProbeResult{Probe: name, Want: strings.Join(p.want, "|"), Got: got, Pass: pass, WallMS: wall})
+	}
+	for _, p := range probes {
+		if strings.HasPrefix(p.name, "exec_") {
+			for _, t := range tools {
+				record(p.name+"["+filepath.Base(t)+"]", p, t)
+			}
+			continue
+		}
+		record(p.name, p, tools[0])
 	}
 	if left := m.JobCgroups(); len(left) > 0 {
 		rep.OK = false

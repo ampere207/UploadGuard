@@ -38,7 +38,7 @@ func env(t *testing.T) (*Manager, string, string) {
 
 func TestSelfTestPasses(t *testing.T) {
 	m, _, canary := env(t)
-	rep := SelfTest(context.Background(), m, canary, resvgBin, t.TempDir())
+	rep := SelfTest(context.Background(), m, canary, toolBins(), t.TempDir())
 	for _, p := range rep.Probes {
 		t.Logf("%-14s want=%-22s got=%-12s pass=%v %dms", p.Probe, p.Want, p.Got, p.Pass, p.WallMS)
 	}
@@ -49,13 +49,13 @@ func TestSelfTestPasses(t *testing.T) {
 
 func TestSelfTestFailsClosedWithoutCanary(t *testing.T) {
 	m, _, _ := env(t)
-	if rep := SelfTest(context.Background(), m, "/nonexistent/ug-worker-canary", resvgBin, t.TempDir()); rep.OK {
+	if rep := SelfTest(context.Background(), m, "/nonexistent/ug-worker-canary", toolBins(), t.TempDir()); rep.OK {
 		t.Fatal("self-test must fail when the canary is missing")
 	}
-	if rep := SelfTest(context.Background(), m, canaryPath(), "/nonexistent/resvg", t.TempDir()); rep.OK {
+	if rep := SelfTest(context.Background(), m, canaryPath(), []string{"/nonexistent/resvg"}, t.TempDir()); rep.OK {
 		t.Fatal("self-test must fail when the native tool is missing")
 	}
-	if rep := SelfTest(context.Background(), nil, "/bin/true", resvgBin, t.TempDir()); rep.OK {
+	if rep := SelfTest(context.Background(), nil, "/bin/true", toolBins(), t.TempDir()); rep.OK {
 		t.Fatal("self-test must fail without a sandbox manager")
 	}
 }
@@ -154,3 +154,14 @@ func TestImageResourceLimits(t *testing.T) {
 }
 
 func canaryPath() string { return os.Getenv("UG_CANARY_BIN") }
+
+func toolBins() []string {
+	return []string{resvgBin, envDefault("UG_PDFTOPPM_BIN", "/usr/bin/pdftoppm"), envDefault("UG_PDFTOTEXT_BIN", "/usr/bin/pdftotext")}
+}
+
+func envDefault(k, d string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return d
+}

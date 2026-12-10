@@ -87,3 +87,19 @@ const (
 	HandlerZIP         = "zip"
 	HandlerZIPVerify   = "zip_verify"
 )
+
+// Phase 3 handlers.
+const (
+	HandlerPDFValidate      = "pdf_validate" // pdfcpu strict validation + rewrite (Go)
+	HandlerPDFVerify        = "pdf_verify"   // re-validate our own PDF output
+	HandlerPDFRender        = "pdf_render"   // execs pdftoppm (one page); no result JSON
+	HandlerPDFText          = "pdf_text"     // execs pdftotext; no result JSON
+	HandlerPDFBuild         = "pdf_build"    // image-only PDF from canonical page images
+	HandlerPDFIngest        = "pdf_ingest"   // envelope candidate from pdftotext output
+	HandlerText             = "text"
+	HandlerOOXML            = "ooxml"
+	HandlerEnvelopeFinalize = "envelope_finalize"
+)
+
+// ExecHandlers write tool output directly to fd 4 and produce no result JSON.
+var ExecHandlers = map[string]bool{HandlerSVGRender: true, HandlerPDFRender: true, HandlerPDFText: true}

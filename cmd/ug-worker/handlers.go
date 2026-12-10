@@ -12,6 +12,7 @@ import (
 	"github.com/ampere207/uploadguard/internal/detect"
 	"github.com/ampere207/uploadguard/internal/handlers/archive"
 	"github.com/ampere207/uploadguard/internal/handlers/svg"
+	"github.com/ampere207/uploadguard/internal/ingest"
 	"github.com/ampere207/uploadguard/internal/sandbox"
 	"github.com/ampere207/uploadguard/internal/sandbox/confine"
 	"github.com/ampere207/uploadguard/internal/verdict"
@@ -57,14 +58,22 @@ func runSVGVerify(spec *sandbox.WorkerSpec, in *os.File, _ []*countingWriter) (v
 
 func runZIP(spec *sandbox.WorkerSpec, in *os.File, outs []*countingWriter) (verdict.Result, []verdict.OutputMeta) {
 	var c archive.Config
-	if strictJSON(spec.Config, &c) != nil || len(outs) != 1 {
+	if strictJSON(spec.Config, &c) != nil || len(outs) < 1 || len(outs) > 2 || (len(outs) == 2) != (c.Ingest != nil) {
 		return verdict.Reject(verdict.SysInfra), nil
 	}
-	res := archive.Process(c, in, spec.InputSize, outs[0])
+	var env io.Writer
+	if len(outs) == 2 {
+		env = outs[1]
+	}
+	res := archive.ProcessWithEnvelope(c, in, spec.InputSize, outs[0], env)
 	if res.Verdict == verdict.Rejected {
 		return res, nil
 	}
-	return res, []verdict.OutputMeta{{Variant: spec.Outputs[0].Variant, Type: detect.TypeZIP}}
+	metas := []verdict.OutputMeta{{Variant: spec.Outputs[0].Variant, Type: detect.TypeZIP}}
+	if env != nil {
+		metas = append(metas, verdict.OutputMeta{Variant: spec.Outputs[1].Variant, Type: ingest.ContentType})
+	}
+	return res, metas
 }
 
 func runZIPVerify(spec *sandbox.WorkerSpec, in *os.File, _ []*countingWriter) (verdict.Result, []verdict.OutputMeta) {
@@ -75,15 +84,14 @@ func runZIPVerify(spec *sandbox.WorkerSpec, in *os.File, _ []*countingWriter) (v
 	return verdict.Result{Verdict: verdict.Clean, Reasons: []verdict.ReasonCode{}}, nil
 }
 
-// execRender confines the process with the native-tool profile and replaces it with
-// resvg: stdin = fd 3 (sanitized SVG), stdout = fd 4 (PNG). It only returns on error.
-// The size argument fits the render inside raster×raster, keeping the aspect ratio.
-func execRender(spec *sandbox.WorkerSpec, raster int) int {
-	if spec.Tool == "" || len(spec.Outputs) != 1 || raster <= 0 {
-		fmt.Fprintln(os.Stderr, "ug-worker: bad render spec")
+// execTool confines the process with the tool's native profile and replaces it with
+// the tool: stdin = fd 3, stdout = fd 4. It only returns on error.
+func execTool(spec *sandbox.WorkerSpec, argv []string) int {
+	if spec.Tool == "" || len(spec.Outputs) != 1 {
+		fmt.Fprintln(os.Stderr, "ug-worker: bad exec spec")
 		return 4
 	}
-	rules, err := confine.NativeToolRules(spec.Tool)
+	rules, err := confine.RulesForTool(spec.Tool)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ug-worker:", err)
 		return 3
@@ -99,8 +107,40 @@ func execRender(spec *sandbox.WorkerSpec, raster int) int {
 	}
 	_ = unix.Close(sandbox.FDInput)
 	_ = unix.Close(sandbox.FDFirstOutput)
-	size := fmt.Sprint(raster)
-	err = syscall.Exec(spec.Tool, []string{"resvg", "--skip-system-fonts", "--quiet", "-w", size, "-h", size, "-", "-c"}, []string{})
+	err = syscall.Exec(spec.Tool, argv, []string{})
 	fmt.Fprintln(os.Stderr, "ug-worker: exec:", err)
 	return 3
+}
+
+// execArgs builds the argument vector for an exec handler from its (trusted) config.
+func execArgs(spec *sandbox.WorkerSpec) ([]string, bool) {
+	switch spec.Handler {
+	case sandbox.HandlerSVGRender:
+		var c svg.Config
+		if strictJSON(spec.Config, &c) != nil || c.RasterSize <= 0 {
+			return nil, false
+		}
+		n := fmt.Sprint(c.RasterSize)
+		return []string{"resvg", "--skip-system-fonts", "--quiet", "-w", n, "-h", n, "-", "-c"}, true
+	case sandbox.HandlerPDFRender:
+		var c struct {
+			Page int `json:"page"`
+			DPI  int `json:"dpi"`
+		}
+		if strictJSON(spec.Config, &c) != nil || c.Page < 1 || c.DPI < 1 || c.DPI > 600 {
+			return nil, false
+		}
+		p := fmt.Sprint(c.Page)
+		// No output root: the PNG goes to stdout (a root of "-" would create a file).
+		return []string{"pdftoppm", "-q", "-png", "-r", fmt.Sprint(c.DPI), "-f", p, "-l", p, "-singlefile", "-"}, true
+	case sandbox.HandlerPDFText:
+		var c struct {
+			Pages int `json:"pages"`
+		}
+		if strictJSON(spec.Config, &c) != nil || c.Pages < 1 {
+			return nil, false
+		}
+		return []string{"pdftotext", "-q", "-layout", "-enc", "UTF-8", "-f", "1", "-l", fmt.Sprint(c.Pages), "-", "-"}, true
+	}
+	return nil, false
 }

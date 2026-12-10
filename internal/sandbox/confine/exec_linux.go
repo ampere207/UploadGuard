@@ -26,7 +26,35 @@ const (
 type ExecRules struct {
 	Executables []string // execute + read (the tool and the dynamic loader)
 	ReadFiles   []string // read only (e.g. /etc/ld.so.cache)
-	ReadDirs    []string // read files beneath (shared library directory)
+	ReadDirs    []string // read files beneath (shared library directory, fonts)
+	Syscalls    []string // tool-specific additions to the exec seccomp profile
+}
+
+// popplerFontDirs are read-only font/fontconfig paths poppler needs for text
+// rendering (FreeType and fontconfig run inside the sandbox). Missing ones are skipped.
+var popplerFontDirs = []string{"/etc/fonts", "/usr/share/fonts", "/usr/share/fontconfig", "/usr/share/poppler", "/var/cache/fontconfig"}
+
+// RulesForTool returns the frozen rules for a supported native tool, chosen by its
+// file name. Unknown tools are refused (fail closed). Syscall additions were learned
+// with SECCOMP_RET_LOG against the pinned versions (ADR 0003, ADR 0004).
+func RulesForTool(tool string) (ExecRules, error) {
+	r, err := NativeToolRules(tool)
+	if err != nil {
+		return r, err
+	}
+	switch filepath.Base(tool) {
+	case "resvg":
+		return r, nil
+	case "pdftoppm", "pdftotext":
+		for _, d := range popplerFontDirs {
+			if real, err := filepath.EvalSymlinks(d); err == nil {
+				r.ReadDirs = append(r.ReadDirs, real)
+			}
+		}
+		r.Syscalls = []string{"getcwd", "getdents64", "fstatfs", "fadvise64"} // fontconfig scans; stdout/stdin file hints
+		return r, nil
+	}
+	return ExecRules{}, fmt.Errorf("no sandbox profile for tool %q", filepath.Base(tool))
 }
 
 // NativeToolRules returns the rules for a dynamically linked tool: the tool, the
@@ -67,7 +95,7 @@ func ApplyExec(c Config, r ExecRules) error {
 	if err := landlockRules(r); err != nil {
 		return fmt.Errorf("confine: landlock: %w", err)
 	}
-	if err := loadSeccompExec(); err != nil {
+	if err := loadSeccompExec(r.Syscalls); err != nil {
 		return fmt.Errorf("confine: seccomp: %w", err)
 	}
 	return nil
@@ -136,12 +164,13 @@ func landlockRules(r ExecRules) error {
 // (ADR 0003). Filesystem reach is limited by Landlock, not by refusing openat.
 var execExtra = []string{"execve", "dup3", "openat", "faccessat", "readlinkat", "set_tid_address", "set_robust_list", "rseq"}
 
-func loadSeccompExec() error {
+func loadSeccompExec(extra []string) error {
 	if !seccomp.Supported() {
 		return errors.New("seccomp not supported")
 	}
 	allow := append(allowedSyscalls(), execExtra...)
 	allow = append(allow, archExecExtra...)
+	allow = append(allow, extra...)
 	return seccomp.LoadFilter(seccomp.Filter{
 		Flag: seccomp.FilterFlagTSync,
 		Policy: seccomp.Policy{

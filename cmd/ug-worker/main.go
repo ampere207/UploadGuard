@@ -20,7 +20,6 @@ import (
 	"runtime/debug"
 
 	"github.com/ampere207/uploadguard/internal/handlers/image"
-	"github.com/ampere207/uploadguard/internal/handlers/svg"
 	"github.com/ampere207/uploadguard/internal/sandbox"
 	"github.com/ampere207/uploadguard/internal/sandbox/confine"
 	"github.com/ampere207/uploadguard/internal/verdict"
@@ -59,12 +58,12 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "ug-worker: invalid spec")
 		return 4
 	}
-	if spec.Handler == sandbox.HandlerSVGRender {
-		var c svg.Config
-		if strictJSON(spec.Config, &c) != nil {
+	if sandbox.ExecHandlers[spec.Handler] {
+		argv, ok := execArgs(&spec)
+		if !ok {
 			return 4
 		}
-		return execRender(&spec, c.RasterSize) // confines itself, then execs resvg
+		return execTool(&spec, argv) // confines itself, then execs the native tool
 	}
 	h, ok := handlers[spec.Handler]
 	if !ok {
@@ -90,7 +89,7 @@ func run(args []string) int {
 	}
 
 	res, metas := safeRun(h, &spec, in, outs)
-	if res.Verdict == verdict.Clean || res.Verdict == verdict.Sanitized {
+	if res.Verdict == verdict.Clean || res.Verdict == verdict.Sanitized || res.Verdict == verdict.Review {
 		for i := range metas {
 			if i < len(outs) {
 				metas[i].Size = outs[i].n

@@ -33,6 +33,7 @@ type Expectation struct {
 	OutputMaxBytes int64               // total across all outputs
 	MaxWidth       int
 	MaxHeight      int
+	AllowReview    bool // only the envelope finalize step may return REVIEW
 }
 
 // Output is a validated output ready for promotion.
@@ -84,7 +85,9 @@ func Validate(raw []byte, overflow bool, exp Expectation) (verdict.WorkerResult,
 		}
 		return wr, nil, nil
 	case verdict.Review:
-		return wr, nil, fail("handler may not return REVIEW")
+		if !exp.AllowReview {
+			return wr, nil, fail("handler may not return REVIEW")
+		}
 	}
 
 	// CLEAN / SANITIZED: exactly one output per expected variant, in order.
@@ -104,8 +107,10 @@ func Validate(raw []byte, overflow bool, exp Expectation) (verdict.WorkerResult,
 		if f == nil {
 			return wr, nil, fail("no output file for variant")
 		}
-		if m.Type != r.OutputType {
-			return wr, nil, fail("variant type differs from result output type")
+		// The first variant is the primary output (its type is the result's output
+		// type); further variants (e.g. an envelope) must still be allowed types.
+		if (i == 0 && m.Type != r.OutputType) || !slices.Contains(exp.OutputTypes, m.Type) {
+			return wr, nil, fail("variant type mismatch or not allowed")
 		}
 		st, err := f.Stat()
 		if err != nil || !st.Mode().IsRegular() {
@@ -120,8 +125,8 @@ func Validate(raw []byte, overflow bool, exp Expectation) (verdict.WorkerResult,
 		if err != nil || sum != m.SHA256 {
 			return wr, nil, fail("output hash mismatch")
 		}
-		d := detect.Detect(f, size, detect.Limits{MaxBytes: exp.OutputMaxBytes})
-		if !d.OK() || d.Type != m.Type {
+		d := detect.Detect(f, size, detect.Limits{MaxBytes: exp.OutputMaxBytes, MaxLineBytes: int(exp.OutputMaxBytes)})
+		if !d.OK() || d.Type != detectedFamily(m.Type) {
 			return wr, nil, fail("output does not re-detect as declared type")
 		}
 		if d.Type == detect.TypePNG || d.Type == detect.TypeJPEG {
@@ -162,4 +167,17 @@ func decodeConfig(f *os.File, size int64, typ string) (int, int, error) {
 		return 0, 0, fmt.Errorf("no config decoder for %s", typ)
 	}
 	return c.Width, c.Height, err
+}
+
+// EnvelopeType is the Ingest Envelope media type (kept here to avoid an import cycle).
+const EnvelopeType = "application/vnd.uploadguard.ingest+json"
+
+// detectedFamily maps a declared output type to what the detector reports for it:
+// text variants and the JSON envelope are UTF-8 text to the detector.
+func detectedFamily(t string) string {
+	switch t {
+	case detect.TypeCSV, detect.TypeMarkdown, EnvelopeType:
+		return detect.TypeText
+	}
+	return t
 }

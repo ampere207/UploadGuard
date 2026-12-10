@@ -33,7 +33,7 @@ func init() {
 			return confine.ApplyWithoutSeccomp(c)
 		}
 		if spec.Handler == sandbox.CanaryHandler && (spec.Probe == "exec_profile" || spec.Probe == "exec_socket") {
-			rules, err := confine.NativeToolRules(spec.Tool) // same rules svg_render uses for resvg
+			rules, err := confine.RulesForTool(spec.Tool) // the exact rules the tool's worker step uses
 			if err != nil {
 				return err
 			}
