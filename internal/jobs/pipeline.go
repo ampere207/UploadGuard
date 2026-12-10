@@ -34,10 +34,12 @@ import (
 	archiveh "github.com/ampere207/uploadguard/internal/handlers/archive"
 	imgh "github.com/ampere207/uploadguard/internal/handlers/image"
 	svgh "github.com/ampere207/uploadguard/internal/handlers/svg"
+	texth "github.com/ampere207/uploadguard/internal/handlers/text"
 	"github.com/ampere207/uploadguard/internal/policy"
 	"github.com/ampere207/uploadguard/internal/sandbox"
 	"github.com/ampere207/uploadguard/internal/storage"
 	"github.com/ampere207/uploadguard/internal/verdict"
+	"github.com/ampere207/uploadguard/internal/verdict/tb3"
 )
 
 // Job is the queue message (spec §8.3).
@@ -53,10 +55,12 @@ type Job struct {
 
 // Config for the pipeline.
 type Config struct {
-	PolicyDir string // directory with <profile>.yaml
-	WorkDir   string // parent of per-job private directories (0700)
-	WorkerBin string // absolute path to ug-worker
-	ResvgBin  string // absolute path to the pinned resvg binary
+	PolicyDir    string // directory with <profile>.yaml
+	WorkDir      string // parent of per-job private directories (0700)
+	WorkerBin    string // absolute path to ug-worker
+	ResvgBin     string // absolute path to the pinned resvg binary
+	PdftoppmBin  string // poppler pdftoppm (rasterize)
+	PdftotextBin string // poppler pdftotext (AI text extraction)
 }
 
 // Outcome is the recorded result of one job.
@@ -95,6 +99,13 @@ func New(cfg Config, db *pgxpool.Pool, store *storage.Client, sb *sandbox.Manage
 		return nil, fmt.Errorf("jobs: work dir: %w", err)
 	}
 	cfg.WorkerBin, cfg.ResvgBin = filepath.Clean(cfg.WorkerBin), filepath.Clean(cfg.ResvgBin)
+	if cfg.PdftoppmBin == "" {
+		cfg.PdftoppmBin = "/usr/bin/pdftoppm"
+	}
+	if cfg.PdftotextBin == "" {
+		cfg.PdftotextBin = "/usr/bin/pdftotext"
+	}
+	cfg.PdftoppmBin, cfg.PdftotextBin = filepath.Clean(cfg.PdftoppmBin), filepath.Clean(cfg.PdftotextBin)
 	return &Pipeline{cfg: cfg, db: db, store: store, sb: sb, log: log}, nil
 }
 
@@ -292,6 +303,7 @@ func (p *Pipeline) run(ctx context.Context, job Job, rec fileRecord, log *slog.L
 	}
 
 	var final stepResult
+	var pr *planResult
 	var plan, planVersion string
 	var extraRemoved []verdict.RemovedItem
 	switch {
@@ -362,8 +374,18 @@ func (p *Pipeline) run(ctx context.Context, job Job, rec fileRecord, log *slog.L
 			ac.Image = &ic
 		}
 		plan, planVersion = archiveh.Name, archiveh.Version
+		icfg := ingestConfig(pol)
+		zvariants, ztypes := []string{"original"}, []string{detect.TypeZIP}
+		if icfg != nil {
+			tc := texth.Config{AllowCSV: pol.Allows(detect.TypeCSV), MaxLineBytes: policy.DefaultMaxLineBytes, MaxCells: 2_000_000, Ingest: *icfg}
+			if pol.Text != nil {
+				tc.MaxLineBytes = pol.Text.MaxLineBytes
+			}
+			ac.Text, ac.Ingest = &tc, icfg
+			zvariants, ztypes = append(zvariants, "envelope"), append(ztypes, tb3.EnvelopeType)
+		}
 		z, err := run(stepSpec{handler: sandbox.HandlerZIP, input: "input", inType: d.Type, prefix: "s1-",
-			variants: []string{"original"}, config: ac, outputTypes: []string{detect.TypeZIP}})
+			variants: zvariants, config: ac, outputTypes: ztypes})
 		if err != nil {
 			return out, err
 		}
@@ -378,9 +400,45 @@ func (p *Pipeline) run(ctx context.Context, job Job, rec fileRecord, log *slog.L
 			return reject(plan, size, sum, verdict.SbxInvalidResult)
 		}
 		final = z
+		if icfg != nil {
+			pc := &planCtx{p: p, pol: pol, job: job, sum: sum, root: root, run: run, icfg: icfg}
+			fin, err := pc.finalize("s1-envelope", "s3-", base(z.wr.Result.Verdict))
+			if err != nil {
+				return out, err
+			}
+			if fin.rejected() {
+				return reject(plan, size, sum, fin.reasons...)
+			}
+			r := envelopeResult(plan, planVersion, z, fin, []tb3.Output{z.outs[0], fin.outs[0]})
+			pr = &r
+		}
+
+	case d.Type == detect.TypeText, d.Type == detect.TypePDF && pol.PDF != nil,
+		d.Type == detect.TypeDOCX, d.Type == detect.TypeXLSX:
+		pc := &planCtx{p: p, pol: pol, job: job, sum: sum, root: root, run: run, icfg: ingestConfig(pol)}
+		var r planResult
+		switch d.Type {
+		case detect.TypeText:
+			r, err = pc.text()
+		case detect.TypePDF:
+			r, err = pc.pdf(size)
+		default:
+			r, err = pc.ooxml(d.Type)
+		}
+		if err != nil {
+			return out, err
+		}
+		if len(r.reject) > 0 {
+			return reject(r.name, size, sum, r.reject...)
+		}
+		pr = &r
 
 	default:
 		return reject("none", size, sum, verdict.TypeNoHandler)
+	}
+	if pr != nil {
+		final = stepResult{wr: verdict.WorkerResult{Result: pr.res}, outs: pr.promote}
+		plan, planVersion = pr.name, pr.version
 	}
 	if final.rejected() {
 		return reject(plan, size, sum, final.reasons...)
@@ -453,6 +511,10 @@ func (p *Pipeline) finish(ctx context.Context, job Job, rec fileRecord, out Outc
 		}
 	}
 	outputsJSON, _ := json.Marshal(outputs)
+	var envKey any
+	if k, ok := out.Outputs["envelope"]; ok {
+		envKey = k
+	}
 	var sbxStats any
 	if out.Sandbox != nil {
 		sbxStats, _ = json.Marshal(out.Sandbox)
@@ -479,10 +541,10 @@ func (p *Pipeline) finish(ctx context.Context, job Job, rec fileRecord, out Outc
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO verdicts
 				(file_id, tenant_id, verdict, reasons, removed, signals, stats, policy_version, handler, handler_version,
-				 output_key, output_type, output_sha256, sandbox_stats, outputs)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+				 output_key, output_type, output_sha256, sandbox_stats, outputs, envelope_key)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
 				job.FileID, job.TenantID, string(out.Status), reasons, removed, signals, stats, out.PolicyVersion,
-				hName, hVer, outKey, outType, outSHA, sbxStats, outputsJSON); err != nil {
+				hName, hVer, outKey, outType, outSHA, sbxStats, outputsJSON, envKey); err != nil {
 				return err
 			}
 			tag, err := tx.Exec(ctx, `UPDATE files SET status=$3, detected_type=$4, input_size=$5, input_sha256=$6, updated_at=now()

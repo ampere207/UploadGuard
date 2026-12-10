@@ -48,20 +48,22 @@ func env(k, def string) string {
 }
 
 type app struct {
-	log      *slog.Logger
-	m        *sandbox.Manager
-	binDir   string
-	workDir  string
-	canary   string
-	resvg    string
-	pipeline *jobs.Pipeline
+	log       *slog.Logger
+	m         *sandbox.Manager
+	binDir    string
+	workDir   string
+	canary    string
+	resvg     string
+	pdftoppm  string
+	pdftotext string
+	pipeline  *jobs.Pipeline
 }
 
 func (a *app) selftest(ctx context.Context) sandbox.Report {
 	if a.m == nil {
 		return sandbox.Report{Error: "sandbox manager unavailable"}
 	}
-	return sandbox.SelfTest(ctx, a.m, a.canary, a.resvg, a.workDir)
+	return sandbox.SelfTest(ctx, a.m, a.canary, []string{a.resvg, a.pdftoppm, a.pdftotext}, a.workDir)
 }
 
 func run(args []string) int {
@@ -78,6 +80,8 @@ func run(args []string) int {
 	a.workDir = env("UG_WORK_DIR", filepath.Join(os.TempDir(), "uploadguard-"+fmt.Sprint(os.Getuid())))
 	a.canary = env("UG_CANARY_BIN", filepath.Join(a.binDir, "ug-worker-canary"))
 	a.resvg = env("UG_RESVG_BIN", filepath.Join(a.binDir, "resvg"))
+	a.pdftoppm = env("UG_PDFTOPPM_BIN", "/usr/bin/pdftoppm")
+	a.pdftotext = env("UG_PDFTOTEXT_BIN", "/usr/bin/pdftotext")
 	if err := os.MkdirAll(a.workDir, 0o700); err != nil {
 		log.Error("work dir", "err", err)
 		return 1
@@ -122,10 +126,12 @@ func run(args []string) int {
 		return 1
 	}
 	a.pipeline, err = jobs.New(jobs.Config{
-		PolicyDir: env("UG_POLICY_DIR", "policies"),
-		WorkDir:   a.workDir,
-		WorkerBin: env("UG_WORKER_BIN", filepath.Join(a.binDir, "ug-worker")),
-		ResvgBin:  a.resvg,
+		PolicyDir:    env("UG_POLICY_DIR", "policies"),
+		WorkDir:      a.workDir,
+		WorkerBin:    env("UG_WORKER_BIN", filepath.Join(a.binDir, "ug-worker")),
+		ResvgBin:     a.resvg,
+		PdftoppmBin:  a.pdftoppm,
+		PdftotextBin: a.pdftotext,
 	}, pool, store, m, log)
 	if err != nil {
 		log.Error("pipeline", "err", err)

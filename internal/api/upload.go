@@ -326,7 +326,7 @@ func (s *Server) ingestSync(ctx context.Context, tenant string, u *uploaded) (in
 		return 0, nil, err
 	}
 	switch v.Status {
-	case "CLEAN", "SANITIZED":
+	case "CLEAN", "SANITIZED", "REVIEW": // REVIEW is terminal (held for a human)
 		return http.StatusOK, v, nil
 	case "REJECTED":
 		return http.StatusUnprocessableEntity, v, nil

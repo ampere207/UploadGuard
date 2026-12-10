@@ -1,12 +1,14 @@
 package jobs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"image/png"
 	"io"
 	"os"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ampere207/uploadguard/internal/detect"
 	"github.com/ampere207/uploadguard/internal/sandbox"
@@ -25,6 +27,7 @@ type stepSpec struct {
 	tool        string // native tool path (exec steps)
 	outputTypes []string
 	maxW, maxH  int
+	allowReview bool // envelope finalize only
 }
 
 // stepResult is a validated step. If code is set the job must be rejected with
@@ -98,12 +101,15 @@ func (p *Pipeline) step(ctx context.Context, root *os.Root, job Job, lim sandbox
 		*closers = append(*closers, f)
 		rd[v] = f
 	}
-	if s.handler == sandbox.HandlerSVGRender {
+	switch s.handler {
+	case sandbox.HandlerSVGRender, sandbox.HandlerPDFRender:
 		return p.checkRendered(r, res, rd[s.variants[0]], s, lim)
+	case sandbox.HandlerPDFText:
+		return p.checkText(r, res, rd[s.variants[0]], s, lim)
 	}
 	wr, outs, err := tb3.Validate(res.Result, res.ResultOverflow, tb3.Expectation{
 		JobID: job.JobID, Handler: s.handler, OutputTypes: s.outputTypes, Outputs: rd, Order: s.variants,
-		OutputMaxBytes: lim.OutputMaxBytes, MaxWidth: s.maxW, MaxHeight: s.maxH,
+		OutputMaxBytes: lim.OutputMaxBytes, MaxWidth: s.maxW, MaxHeight: s.maxH, AllowReview: s.allowReview,
 	})
 	if err != nil {
 		p.log.Warn("worker result failed TB3 validation", "job_id", job.JobID, "handler", s.handler, "err", err)
@@ -122,6 +128,9 @@ func (p *Pipeline) step(ctx context.Context, root *os.Root, job Job, lim sandbox
 func (p *Pipeline) checkRendered(r stepResult, res sandbox.Outcome, f *os.File, s stepSpec, lim sandbox.Limits) (stepResult, error) {
 	if res.Stats.ExitCode != 0 {
 		r.reasons = []verdict.ReasonCode{verdict.SVGMalformed}
+		if s.handler == sandbox.HandlerPDFRender {
+			r.reasons = []verdict.ReasonCode{verdict.PDFMalformed}
+		}
 		return r, nil
 	}
 	st, err := f.Stat()
@@ -142,6 +151,32 @@ func (p *Pipeline) checkRendered(r stepResult, res sandbox.Outcome, f *os.File, 
 	r.outs = []tb3.Output{{OutputMeta: verdict.OutputMeta{Variant: s.variants[0], Type: detect.TypePNG, Size: n,
 		Width: c.Width, Height: c.Height}, File: f}}
 	r.wr = verdict.WorkerResult{Handler: s.handler, HandlerVersion: "resvg", Result: verdict.Result{Verdict: verdict.Clean}}
+	return r, nil
+}
+
+// checkText validates pdftotext output (no result JSON): exit 0, within the cap,
+// valid UTF-8 without NUL. Control characters are stripped later by the envelope.
+func (p *Pipeline) checkText(r stepResult, res sandbox.Outcome, f *os.File, s stepSpec, lim sandbox.Limits) (stepResult, error) {
+	if res.Stats.ExitCode != 0 {
+		r.reasons = []verdict.ReasonCode{verdict.PDFMalformed}
+		return r, nil
+	}
+	st, err := f.Stat()
+	if err != nil {
+		return r, err
+	}
+	n := st.Size()
+	if n > lim.OutputMaxBytes {
+		r.reasons = []verdict.ReasonCode{verdict.SbxInvalidResult}
+		return r, nil
+	}
+	b, err := io.ReadAll(io.NewSectionReader(f, 0, n))
+	if err != nil || !utf8.Valid(b) || bytes.IndexByte(b, 0) >= 0 {
+		r.reasons = []verdict.ReasonCode{verdict.SbxInvalidResult}
+		return r, nil
+	}
+	r.outs = []tb3.Output{{OutputMeta: verdict.OutputMeta{Variant: s.variants[0], Type: detect.TypeText, Size: n}, File: f}}
+	r.wr = verdict.WorkerResult{Handler: s.handler, HandlerVersion: "poppler", Result: verdict.Result{Verdict: verdict.Clean}}
 	return r, nil
 }
 

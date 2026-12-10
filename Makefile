@@ -4,7 +4,9 @@ FUZZTIME ?= 30s
 # package:target pairs run by fuzz-short
 FUZZ_TARGETS := ./internal/detect:FuzzDetect ./internal/detect:FuzzPNGWalk \
 	./internal/handlers/image:FuzzImage ./internal/verdict/tb3:FuzzTB3 \
-	./internal/handlers/svg:FuzzSVGSanitize ./internal/handlers/archive:FuzzZIP
+	./internal/handlers/svg:FuzzSVGSanitize ./internal/handlers/archive:FuzzZIP \
+	./internal/handlers/pdf:FuzzPDFValidate ./internal/handlers/pdf:FuzzContentStream \
+	./internal/handlers/ooxml:FuzzOOXMLParts ./internal/handlers/text:FuzzText ./internal/ingest:FuzzEnvelope
 STATICCHECK := $(shell command -v staticcheck 2>/dev/null || ls $$(go env GOPATH)/bin/staticcheck 2>/dev/null)
 # Runs a command as the only process of a systemd scope with a delegated cgroup
 # (cpu/memory/pids), which the sandbox needs to create per-job cgroups.

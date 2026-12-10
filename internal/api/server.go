@@ -102,6 +102,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v1/files/presign", s.authed(auth.ScopeFilesWrite, s.presign))
 	mux.Handle("GET /v1/files/{id}", s.authed(auth.ScopeFilesRead, s.getFile))
 	mux.Handle("GET /v1/files/{id}/content-url", s.authed(auth.ScopeFilesRead, s.contentURL))
+	mux.Handle("GET /v1/files/{id}/ingest", s.authed(auth.ScopeIngestRead, s.ingestEnvelope))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "not_found", "no such endpoint")
 	})

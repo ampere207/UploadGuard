@@ -123,7 +123,8 @@ func TestPipeline(t *testing.T) {
 		{"png trailing bytes", "media", append(append([]byte{}, png...), "tail"...), verdict.Rejected, verdict.TypeAmbiguous},
 		{"png appended zip", "media", tf.AppendZIP(png), verdict.Rejected, verdict.TypeAmbiguous},
 		{"text renamed jpg", "media", tf.Text(), verdict.Rejected, verdict.TypeNotAllowed},
-		{"pdf has no handler yet", "document", tf.PDF(), verdict.Rejected, verdict.TypeNoHandler},
+		{"pdf strict validate (Phase 3)", "document", tf.PDFDoc(tf.PDFSpec{}), verdict.Sanitized, ""},
+		{"pdf with JavaScript", "document", tf.PDFDoc(tf.PDFSpec{Catalog: "/OpenAction 7 0 R", Extra: []string{"<< /S /JavaScript /JS (app.alert('ug-test')) >>"}}), verdict.Rejected, verdict.PDFActiveContent},
 		{"pixel bomb", "media", tf.PixelBombPNG(100000, 100000), verdict.Rejected, verdict.ImgDimensions},
 		{"decompression bomb → OOM", "media", tf.LargeGrayPNG(8000, 5000), verdict.Rejected, verdict.SbxOOM},
 	}

@@ -54,6 +54,7 @@ func policyDirWithIcons(t *testing.T) string {
 		"disposition: inline", "disposition: attachment\n  url_ttl_seconds: 60").Replace(string(b))
 	icons = regexp.MustCompile(`access: public[^\n]*`).ReplaceAllString(icons, "access: private")
 	os.WriteFile(filepath.Join(dir, "icons.yaml"), []byte(icons), 0o600)
+	addScansProfile(t, dir)
 	return dir
 }
 
@@ -86,7 +87,7 @@ func e2eSetup(t *testing.T) *e2e {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rep := sandbox.SelfTest(ctx, m, os.Getenv("UG_CANARY_BIN"), os.Getenv("UG_RESVG_BIN"), t.TempDir())
+	rep := sandbox.SelfTest(ctx, m, os.Getenv("UG_CANARY_BIN"), []string{os.Getenv("UG_RESVG_BIN"), "/usr/bin/pdftoppm", "/usr/bin/pdftotext"}, t.TempDir())
 	if !rep.OK {
 		for _, pr := range rep.Probes {
 			if !pr.Pass {
@@ -270,9 +271,10 @@ func TestEndToEnd(t *testing.T) {
 		}
 	})
 
-	t.Run("pdf in document → no handler yet", func(t *testing.T) {
+	t.Run("pdf without pages in document → malformed", func(t *testing.T) {
+		// tf.PDF() is a page-less skeleton: structurally a PDF, but not a valid document.
 		st, m := e.upload(t, "document", "x.pdf", tf.PDF())
-		if v, r := verdictOf(m); st != 422 || v != "REJECTED" || len(r) == 0 || r[0] != "UG-TYPE-005" {
+		if v, r := verdictOf(m); st != 422 || v != "REJECTED" || len(r) == 0 || r[0] != "UG-PDF-010" {
 			t.Fatalf("got %d %v", st, m)
 		}
 	})
