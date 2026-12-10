@@ -8,7 +8,7 @@ Every upload is treated as hostile. UploadGuard detects the real file type from 
 anything ambiguous, rebuilds what's left into canonical safe outputs inside single-use sandboxed
 processes, and serves results only from an isolated origin.
 
-![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)
+![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)
 ![Linux](https://img.shields.io/badge/sandbox-namespaces%20·%20seccomp%20·%20Landlock%20·%20cgroup%20v2-informational)
 ![Eval](https://img.shields.io/badge/eval-304%2F304%20files%20match-success)
 ![Adversarial](https://img.shields.io/badge/adversarial%20blocked-100%25-success)
@@ -139,7 +139,7 @@ An explainable risk score (pattern IDs and segments, never the matched text) map
 
 ## Quick start
 
-Requirements: Linux (or WSL2) with cgroup v2 and unprivileged user namespaces, Go 1.24+,
+Requirements: Linux (or WSL2) with cgroup v2 and unprivileged user namespaces, Go 1.26+,
 Docker Compose v2, `poppler-utils`. `resvg` is fetched pinned by SHA-256 via `make tools`.
 
 ```bash
