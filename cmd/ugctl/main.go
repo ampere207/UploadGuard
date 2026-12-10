@@ -26,7 +26,8 @@ import (
 const usage = `usage:
   ugctl policy lint <policy.yaml> [--base <profile.yaml>]
   ugctl scan <file> --profile <media|document|ai_ingest> [--policy-dir policies] [--declared-type <mime>]
-  ugctl ingest <file> --profile <name> [--tenant t_dev] [--declared-type <mime>]   (dev stand-in for ug-api)`
+  ugctl ingest <file> --profile <name> [--tenant t_dev] [--declared-type <mime>]   (bypasses ug-api; dev only)
+  ugctl apikey create --tenant <id> [--scopes files:write,files:read]`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -40,6 +41,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return scan(args[1:], stdout, stderr)
 	case len(args) >= 1 && args[0] == "ingest":
 		return ingest(args[1:], stdout, stderr)
+	case len(args) >= 2 && args[0] == "apikey" && args[1] == "create":
+		return apikey(args[2:], stdout, stderr)
 	}
 	fmt.Fprintln(stderr, usage)
 	return 1

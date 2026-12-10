@@ -10,10 +10,13 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ampere207/uploadguard/internal/auth"
 	"github.com/ampere207/uploadguard/internal/jobs"
 	"github.com/ampere207/uploadguard/internal/policy"
 	"github.com/ampere207/uploadguard/internal/storage"
@@ -110,5 +113,36 @@ func ingest(args []string, stdout, stderr io.Writer) int {
 		JobID: jobID.String(), FileID: fileID.String(), TenantID: *tenant, Profile: *profile,
 		PolicyVersion: pol.Version, QuarantineKey: key, Attempt: 1,
 	})
+	return 0
+}
+
+// apikey creates an API key (dev/admin bootstrap until the admin API exists). The
+// plaintext key is printed once and never stored.
+func apikey(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("apikey create", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	tenant := fs.String("tenant", "", "tenant id")
+	scopes := fs.String("scopes", "files:write,files:read", "comma-separated scopes")
+	if err := fs.Parse(args); err != nil || !tenantRe.MatchString(*tenant) {
+		fmt.Fprintln(stderr, "usage: ugctl apikey create --tenant <id> [--scopes files:write,files:read]")
+		return 1
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, os.Getenv("UG_DATABASE_URL"))
+	if err != nil {
+		fmt.Fprintln(stderr, "database:", err)
+		return 1
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `INSERT INTO tenants (id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING`, *tenant); err != nil {
+		fmt.Fprintln(stderr, "database:", err)
+		return 1
+	}
+	key, err := auth.Create(ctx, pool, *tenant, strings.Split(*scopes, ","))
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	fmt.Fprintln(stdout, key)
 	return 0
 }
