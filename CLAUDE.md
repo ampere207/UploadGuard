@@ -11,8 +11,8 @@ spec disagree, stop and ask. Never silently diverge.
 
 ## Current status
 <!-- Update this block at the end of every phase -->
-- Current phase: **Phase 2: API, storage flow, SVG, ZIP, serving** (spec §17), implemented; awaiting review
-- Completed phases: Phase 0, Phase 1
+- Current phase: **Phase 3: PDF and AI ingestion** (spec §17), implemented; awaiting review
+- Completed phases: Phase 0, Phase 1, Phase 2
 - Open spec deviations / decisions: see `docs/adr/`
 
 ## Commands

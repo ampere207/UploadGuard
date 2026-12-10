@@ -55,8 +55,16 @@ results from an isolated site. The full specification is in [`upload_guard-specs
   API keys, rate limits, idempotency), Redis Streams queue, SVG sanitize/rasterize (resvg in the
   sandbox), ZIP validation and canonical re-pack, `ug-serve` with the header policy and signed URLs.
 
+- **Phase 3** (PDF and AI ingestion): PDF strict validation and rasterize (pdfcpu + sandboxed
+  poppler), text/CSV/Markdown, OOXML validation with DOCX/XLSX extraction, and the AI Ingest Envelope
+  (invisible Unicode, hidden PDF/DOCX/XLSX content, defanged images, explainable risk score).
+
 Decisions: [ADR 0001](docs/adr/0001-phase0-decisions.md), [ADR 0002](docs/adr/0002-phase1-sandbox-decisions.md),
-[ADR 0003](docs/adr/0003-phase2-api-svg-zip-serve.md).
+[ADR 0003](docs/adr/0003-phase2-api-svg-zip-serve.md), [ADR 0004](docs/adr/0004-phase3-pdf-ooxml-text-ingest.md).
+
+Phase 3 needs `poppler-utils` (`pdftoppm`, `pdftotext`) on the host; they run only inside the sandbox.
+Read an envelope with a key that has the `ingest:read` scope:
+`curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/v1/files/$FILE_ID/ingest`
 
 ## Running Phase 1
 

@@ -608,7 +608,7 @@ Libraries: `pdfcpu` (pure-Go parse/validate/write); poppler (`pdftoppm`, `pdftot
 4. Build a **new** PDF from the page images with pdfcpu.
 5. Verdict `SANITIZED`; `Removed: ["text_layer","active_content_if_any","metadata"]`.
 
-**Text extraction (for `ai_ingest`):** `pdftotext -layout -enc UTF-8` per page in the sandbox, plus hidden-text analysis (§8.8).
+**Text extraction (for `ai_ingest`):** hidden text (render mode 3/7, off-page, < 1 pt) is first removed from a throwaway copy of the content streams by a bounded interpreter (OCR-layer pages kept and flagged), then `pdftotext -layout -enc UTF-8` runs on that copy in the sandbox (ADR 0004).
 
 #### 8.7.4 ZIP archives
 
@@ -635,7 +635,7 @@ OOXML is ZIP, so all §8.7.4 checks apply first. Then:
 3. Reject ActiveX parts (`activeX/`) and OLE embeddings (`embeddings/*.bin`) → `UG-OOXML-002`.
 4. Inspect **all** `.rels` files: relationships with `TargetMode="External"` of types `attachedTemplate`, `oleObject`, `frame`, `subDocument`, or `externalLink` → reject (`UG-OOXML-003`). External `hyperlink` relationships → flag (or reject per policy).
 5. DOCX: field codes in `w:instrText` / `w:fldSimple` containing DDE-style instructions → reject (`UG-OOXML-004`).
-6. XLSX: `externalLinks/` parts → reject; formulas → count and report; for `ai_ingest`, extract cached **values only** (e.g., via `github.com/xuri/excelize/v2`, inside the sandbox).
+6. XLSX: `externalLinks/` parts and `xl/connections.xml` → reject; formulas → count and report; for `ai_ingest`, extract cached **values only** with a streaming `encoding/xml` reader inside the sandbox (excelize is not used: it writes temp files and cannot distinguish `veryHidden`; ADR 0004).
 7. MVP strategy is **validate-and-reject** (no in-place reconstruction). Stretch: convert to PDF via headless LibreOffice in the sandbox, then rasterize.
 
 #### 8.7.6 CSV, plain text, Markdown
@@ -705,7 +705,7 @@ OOXML is ZIP, so all §8.7.4 checks apply first. Then:
 **Injection-risk indicators (heuristic, explainable):**
 - Instruction-override phrasing (e.g., patterns resembling "ignore previous instructions", "you are now", "system prompt"), matched case-insensitively after normalization.
 - Chat-template role markers and tool-call-like syntax (e.g., `<|…|>` style tokens, `"role": "system"`, function-call JSON shapes).
-- Presence of hidden or removed content (a strong signal: legitimate documents rarely hide text).
+- Presence of hidden or removed content (a strong signal, except OCR text layers of scanned pages, which are kept and not scored; ADR 0004).
 - Density of external URLs and data-exfiltration patterns (URLs with long query strings, markdown images).
 - Score = weighted sum, capped at 1.0. Weights are in policy and documented. **Optional hook** for an external classifier (HTTP plugin), off by default.
 
@@ -736,6 +736,7 @@ OOXML is ZIP, so all §8.7.4 checks apply first. Then:
 | UG-PDF-002 | Encrypted PDF |
 | UG-PDF-003 | Embedded files / rich media / XFA |
 | UG-PDF-004 | Decompressed stream budget exceeded |
+| UG-PDF-005 | Page, object or incremental-update limit exceeded |
 | UG-PDF-010 | Malformed PDF |
 | UG-ZIP-001 | Unsafe entry name / path traversal |
 | UG-ZIP-002 | Symlink or special entry |
@@ -747,7 +748,11 @@ OOXML is ZIP, so all §8.7.4 checks apply first. Then:
 | UG-OOXML-002 | ActiveX / OLE embedding |
 | UG-OOXML-003 | Dangerous external relationship |
 | UG-OOXML-004 | DDE-style field code |
+| UG-OOXML-005 | DTD / entity declaration in an OOXML part |
+| UG-OOXML-006 | Spreadsheet or document limits exceeded |
+| UG-OOXML-007 | Malformed OOXML part or package |
 | UG-TXT-001 | Invalid encoding / NUL bytes |
+| UG-TXT-002 | Text line, row or cell limits exceeded |
 | UG-AI-001 | Invisible Unicode removed (informational) |
 | UG-AI-002 | Hidden content detected |
 | UG-AI-003 | High injection-risk score (REVIEW or REJECT per policy) |
