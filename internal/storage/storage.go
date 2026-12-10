@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/minio/minio-go/v7"
@@ -105,4 +106,28 @@ func (c *Client) Copy(ctx context.Context, srcBucket, srcKey, dstBucket, dstKey 
 		return fmt.Errorf("storage copy: %w", err)
 	}
 	return nil
+}
+
+// PresignPost returns a browser-direct presigned POST for exactly key in bucket,
+// with the size enforced by storage via content-length-range [1, maxBytes]
+// (spec §7.3, ADR-11).
+func (c *Client) PresignPost(ctx context.Context, bucket, key string, maxBytes int64, expires time.Time) (string, map[string]string, error) {
+	p := minio.NewPostPolicy()
+	if err := p.SetBucket(bucket); err != nil {
+		return "", nil, err
+	}
+	if err := p.SetKey(key); err != nil {
+		return "", nil, err
+	}
+	if err := p.SetContentLengthRange(1, maxBytes); err != nil {
+		return "", nil, err
+	}
+	if err := p.SetExpires(expires); err != nil {
+		return "", nil, err
+	}
+	u, fields, err := c.mc.PresignedPostPolicy(ctx, p)
+	if err != nil {
+		return "", nil, fmt.Errorf("storage presign: %w", err)
+	}
+	return u.String(), fields, nil
 }

@@ -2,13 +2,16 @@
 //
 //	ug-orchestrator selftest           run the sandbox self-test, print the report
 //	ug-orchestrator run-job < job.json run the self-test, then process one job
+//	ug-orchestrator serve              consume the Redis Streams queue, bridge
+//	                                   presigned uploads, expire stale uploads
 //
-// Phase 1 has no queue consumer yet (Phase 2); `ugctl ingest … | ug-orchestrator
-// run-job` drives one job end to end. Run it inside a delegated cgroup:
+// It must run inside a delegated cgroup v2 subtree, e.g.
 //
-//	systemd-run --user --scope -p Delegate=yes ug-orchestrator …
+//	systemd-run --user --scope -p Delegate=yes ug-orchestrator serve
 //
-// If the self-test fails the orchestrator refuses to process jobs (exit 3).
+// If the self-test fails the orchestrator refuses to process jobs (exit 3). In serve
+// mode the self-test is repeated periodically; a failure stops processing until a
+// later run passes, and the result is published for ug-api's /readyz.
 package main
 
 import (
@@ -21,11 +24,16 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"syscall"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/ampere207/uploadguard/internal/jobs"
+	"github.com/ampere207/uploadguard/internal/queue"
 	"github.com/ampere207/uploadguard/internal/sandbox"
 	"github.com/ampere207/uploadguard/internal/storage"
 )
@@ -39,9 +47,26 @@ func env(k, def string) string {
 	return def
 }
 
+type app struct {
+	log      *slog.Logger
+	m        *sandbox.Manager
+	binDir   string
+	workDir  string
+	canary   string
+	resvg    string
+	pipeline *jobs.Pipeline
+}
+
+func (a *app) selftest(ctx context.Context) sandbox.Report {
+	if a.m == nil {
+		return sandbox.Report{Error: "sandbox manager unavailable"}
+	}
+	return sandbox.SelfTest(ctx, a.m, a.canary, a.resvg, a.workDir)
+}
+
 func run(args []string) int {
-	if len(args) != 1 || (args[0] != "selftest" && args[0] != "run-job") {
-		fmt.Fprintln(os.Stderr, "usage: ug-orchestrator selftest | run-job < job.json")
+	if len(args) != 1 || (args[0] != "selftest" && args[0] != "run-job" && args[0] != "serve") {
+		fmt.Fprintln(os.Stderr, "usage: ug-orchestrator selftest | run-job < job.json | serve")
 		return 1
 	}
 	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
@@ -49,9 +74,11 @@ func run(args []string) int {
 	defer cancel()
 
 	exe, _ := os.Executable()
-	binDir := filepath.Dir(exe)
-	workDir := env("UG_WORK_DIR", filepath.Join(os.TempDir(), "uploadguard-"+fmt.Sprint(os.Getuid())))
-	if err := os.MkdirAll(workDir, 0o700); err != nil {
+	a := &app{log: log, binDir: filepath.Dir(exe)}
+	a.workDir = env("UG_WORK_DIR", filepath.Join(os.TempDir(), "uploadguard-"+fmt.Sprint(os.Getuid())))
+	a.canary = env("UG_CANARY_BIN", filepath.Join(a.binDir, "ug-worker-canary"))
+	a.resvg = env("UG_RESVG_BIN", filepath.Join(a.binDir, "resvg"))
+	if err := os.MkdirAll(a.workDir, 0o700); err != nil {
 		log.Error("work dir", "err", err)
 		return 1
 	}
@@ -62,7 +89,8 @@ func run(args []string) int {
 	if err != nil {
 		rep.Error = err.Error()
 	} else {
-		rep = sandbox.SelfTest(ctx, m, env("UG_CANARY_BIN", filepath.Join(binDir, "ug-worker-canary")), workDir)
+		a.m = m
+		rep = a.selftest(ctx)
 	}
 	if args[0] == "selftest" {
 		enc := json.NewEncoder(os.Stdout)
@@ -78,13 +106,6 @@ func run(args []string) int {
 		return 3
 	}
 
-	var job jobs.Job
-	dec := json.NewDecoder(io.LimitReader(os.Stdin, 8<<10))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&job); err != nil {
-		log.Error("read job", "err", err)
-		return 1
-	}
 	pool, err := pgxpool.New(ctx, os.Getenv("UG_DATABASE_URL"))
 	if err != nil {
 		log.Error("database", "err", err)
@@ -100,17 +121,33 @@ func run(args []string) int {
 		log.Error("storage", "err", err)
 		return 1
 	}
-	p, err := jobs.New(jobs.Config{
+	a.pipeline, err = jobs.New(jobs.Config{
 		PolicyDir: env("UG_POLICY_DIR", "policies"),
-		WorkDir:   workDir,
-		WorkerBin: env("UG_WORKER_BIN", filepath.Join(binDir, "ug-worker")),
+		WorkDir:   a.workDir,
+		WorkerBin: env("UG_WORKER_BIN", filepath.Join(a.binDir, "ug-worker")),
+		ResvgBin:  a.resvg,
 	}, pool, store, m, log)
 	if err != nil {
 		log.Error("pipeline", "err", err)
 		return 1
 	}
-	p.SetSelfTest(rep)
-	out, err := p.Process(ctx, job)
+	a.pipeline.SetSelfTest(rep)
+
+	if args[0] == "serve" {
+		return a.serve(ctx, rep)
+	}
+	return a.runJob(ctx)
+}
+
+func (a *app) runJob(ctx context.Context) int {
+	var job jobs.Job
+	dec := json.NewDecoder(io.LimitReader(os.Stdin, 8<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&job); err != nil {
+		a.log.Error("read job", "err", err)
+		return 1
+	}
+	out, err := a.pipeline.Process(ctx, job)
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
 	_ = enc.Encode(out)
@@ -120,5 +157,50 @@ func run(args []string) int {
 	if err != nil {
 		return 1
 	}
+	return 0
+}
+
+func (a *app) serve(ctx context.Context, rep sandbox.Report) int {
+	rdb := redis.NewClient(&redis.Options{Addr: env("UG_REDIS_ADDR", "127.0.0.1:56379")})
+	defer rdb.Close()
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		a.log.Error("redis", "err", err)
+		return 1
+	}
+	host, _ := os.Hostname()
+	q := queue.New(rdb, fmt.Sprintf("%s-%d", host, os.Getpid()))
+	if err := q.EnsureGroup(ctx); err != nil {
+		a.log.Error("queue", "err", err)
+		return 1
+	}
+	conc, _ := strconv.Atoi(env("UG_MAX_CONCURRENT_JOBS", strconv.Itoa(runtime.NumCPU())))
+	r := &jobs.Runner{P: a.pipeline, Q: q, RDB: rdb, MaxConcurrent: conc}
+
+	publish := func(rep sandbox.Report) {
+		b, _ := json.Marshal(map[string]any{"ok": rep.OK, "at": time.Now().UTC(), "error": rep.Error})
+		_ = rdb.Set(ctx, queue.SelfTestKey, b, 15*time.Minute).Err()
+	}
+	publish(rep)
+	go func() { // periodic self-test; a failure stops processing (fail closed)
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				rep := a.selftest(ctx)
+				a.pipeline.SetSelfTest(rep)
+				publish(rep)
+				if !rep.OK {
+					a.log.Error("periodic self-test failed; processing paused", "error", rep.Error)
+				}
+			}
+		}
+	}()
+	go r.Bridge(ctx)
+	go r.Sweep(ctx, 30*time.Second, 10*time.Minute)
+	a.log.Info("orchestrator serving", "max_concurrent_jobs", conc)
+	r.Consume(ctx)
 	return 0
 }

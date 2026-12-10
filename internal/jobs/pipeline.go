@@ -31,12 +31,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ampere207/uploadguard/internal/detect"
+	archiveh "github.com/ampere207/uploadguard/internal/handlers/archive"
 	imgh "github.com/ampere207/uploadguard/internal/handlers/image"
+	svgh "github.com/ampere207/uploadguard/internal/handlers/svg"
 	"github.com/ampere207/uploadguard/internal/policy"
 	"github.com/ampere207/uploadguard/internal/sandbox"
 	"github.com/ampere207/uploadguard/internal/storage"
 	"github.com/ampere207/uploadguard/internal/verdict"
-	"github.com/ampere207/uploadguard/internal/verdict/tb3"
 )
 
 // Job is the queue message (spec §8.3).
@@ -55,6 +56,7 @@ type Config struct {
 	PolicyDir string // directory with <profile>.yaml
 	WorkDir   string // parent of per-job private directories (0700)
 	WorkerBin string // absolute path to ug-worker
+	ResvgBin  string // absolute path to the pinned resvg binary
 }
 
 // Outcome is the recorded result of one job.
@@ -67,7 +69,7 @@ type Outcome struct {
 	Outputs       map[string]string     `json:"outputs,omitempty"` // variant → clean key
 	Removed       []verdict.RemovedItem `json:"removed,omitempty"`
 	PolicyVersion int                   `json:"policy_version"`
-	Sandbox       *sandbox.Stats        `json:"sandbox,omitempty"`
+	Sandbox       []sandbox.Stats       `json:"sandbox,omitempty"`
 }
 
 // ErrNotReady is returned while the sandbox self-test has not passed. Jobs are left
@@ -92,6 +94,7 @@ func New(cfg Config, db *pgxpool.Pool, store *storage.Client, sb *sandbox.Manage
 	if err := os.MkdirAll(cfg.WorkDir, 0o700); err != nil {
 		return nil, fmt.Errorf("jobs: work dir: %w", err)
 	}
+	cfg.WorkerBin, cfg.ResvgBin = filepath.Clean(cfg.WorkerBin), filepath.Clean(cfg.ResvgBin)
 	return &Pipeline{cfg: cfg, db: db, store: store, sb: sb, log: log}, nil
 }
 
@@ -259,88 +262,137 @@ func (p *Pipeline) run(ctx context.Context, job Job, rec fileRecord, log *slog.L
 		return reject("none", size, sum, verdict.TypeDeclaredMismatch)
 	}
 
-	// 3. Policy resolution → handler.
-	if !slices.Contains(imgh.Types, d.Type) || pol.Image == nil {
+	// 3. Policy resolution → plan of sandboxed steps.
+	in.Close()
+	sbx := pol.Sandbox
+	slim := sandboxLimits(int64(sbx.MemoryMax), sbx.PidsMax, sbx.CPUSeconds, sbx.WallSeconds, int64(sbx.OutputMaxBytes))
+	var closers []io.Closer
+	defer func() {
+		for _, c := range closers {
+			c.Close()
+		}
+	}()
+	var stats []sandbox.Stats
+	run := func(s stepSpec) (stepResult, error) {
+		r, err := p.step(ctx, root, job, slim, s, &closers)
+		if err == nil {
+			stats = append(stats, r.stats)
+			out.Sandbox = stats
+		}
+		return r, err
+	}
+	imageStep := func(input, inType, prefix string) (stepSpec, bool) {
+		if pol.Image == nil {
+			return stepSpec{}, false
+		}
+		ic := imgh.ConfigFromPolicy(pol.Image)
+		return stepSpec{handler: sandbox.HandlerImage, input: input, inType: inType, prefix: prefix,
+			variants: imgh.VariantNames(ic), config: ic, outputTypes: imgh.OutputTypes,
+			maxW: ic.MaxWidth, maxH: ic.MaxHeight}, true
+	}
+
+	var final stepResult
+	var plan, planVersion string
+	var extraRemoved []verdict.RemovedItem
+	switch {
+	case slices.Contains(imgh.Types, d.Type):
+		st, ok := imageStep("input", d.Type, "s1-")
+		if !ok {
+			return reject("none", size, sum, verdict.TypeNoHandler)
+		}
+		plan, planVersion = imgh.Name, imgh.Version
+		if final, err = run(st); err != nil {
+			return out, err
+		}
+
+	case d.Type == detect.TypeSVG && pol.SVG != nil:
+		sc := svgh.Config{Mode: pol.SVG.Mode, RasterSize: pol.SVG.RasterSize, MaxBytes: int64(pol.SVG.MaxBytes),
+			MaxDepth: pol.SVG.MaxDepth, MaxTokens: pol.SVG.MaxTokens}
+		plan, planVersion = svgh.Name+"_"+sc.Mode, svgh.Version
+		if size > sc.MaxBytes {
+			return reject(plan, size, sum, verdict.SVGLimits)
+		}
+		san, err := run(stepSpec{handler: sandbox.HandlerSVGSanitize, input: "input", inType: d.Type, prefix: "s1-",
+			variants: []string{"original"}, config: sc, outputTypes: []string{detect.TypeSVG}})
+		if err != nil {
+			return out, err
+		}
+		if san.rejected() {
+			return reject(plan, size, sum, san.reasons...)
+		}
+		if sc.Mode == "sanitize" {
+			ver, err := run(stepSpec{handler: sandbox.HandlerSVGVerify, input: "s1-original", inType: detect.TypeSVG, config: sc})
+			if err != nil {
+				return out, err
+			}
+			if ver.rejected() {
+				return reject(plan, size, sum, verdict.SbxInvalidResult)
+			}
+			final = san
+			break
+		}
+		// rasterize: resvg renders the *sanitized* SVG, then the image pipeline
+		// re-encodes the PNG canonically.
+		ren, err := run(stepSpec{handler: sandbox.HandlerSVGRender, input: "s1-original", inType: detect.TypeSVG, prefix: "s2-",
+			variants: []string{"rendered"}, config: sc, tool: p.cfg.ResvgBin, maxW: sc.RasterSize, maxH: sc.RasterSize})
+		if err != nil {
+			return out, err
+		}
+		if ren.rejected() {
+			return reject(plan, size, sum, ren.reasons...)
+		}
+		st, ok := imageStep("s2-rendered", detect.TypePNG, "s3-")
+		if !ok {
+			return reject(plan, size, sum, verdict.TypeNoHandler)
+		}
+		if final, err = run(st); err != nil {
+			return out, err
+		}
+		if !final.rejected() {
+			final.wr.Result.Verdict = verdict.Sanitized
+			extraRemoved = append(san.wr.Result.Removed, verdict.RemovedItem{Category: "svg_rasterized"})
+		}
+
+	case d.Type == detect.TypeZIP && pol.Archive != nil:
+		ac := archiveh.Config{MaxDepth: pol.Archive.MaxDepth, MaxEntries: pol.Archive.MaxEntries,
+			MaxTotal: int64(pol.Archive.MaxTotalUncompressed), MaxEntry: int64(pol.Archive.MaxEntryUncompressed),
+			MaxRatio: pol.Archive.MaxRatio, Mode: pol.Archive.Mode, AllowedTypes: pol.AllowedTypes}
+		if pol.Image != nil {
+			ic := imgh.ConfigFromPolicy(pol.Image)
+			ac.Image = &ic
+		}
+		plan, planVersion = archiveh.Name, archiveh.Version
+		z, err := run(stepSpec{handler: sandbox.HandlerZIP, input: "input", inType: d.Type, prefix: "s1-",
+			variants: []string{"original"}, config: ac, outputTypes: []string{detect.TypeZIP}})
+		if err != nil {
+			return out, err
+		}
+		if z.rejected() {
+			return reject(plan, size, sum, z.reasons...)
+		}
+		ver, err := run(stepSpec{handler: sandbox.HandlerZIPVerify, input: "s1-original", inType: detect.TypeZIP, config: ac})
+		if err != nil {
+			return out, err
+		}
+		if ver.rejected() {
+			return reject(plan, size, sum, verdict.SbxInvalidResult)
+		}
+		final = z
+
+	default:
 		return reject("none", size, sum, verdict.TypeNoHandler)
 	}
-	icfg := imgh.ConfigFromPolicy(pol.Image)
-	cfgJSON, err := json.Marshal(icfg)
-	if err != nil {
-		return out, err
-	}
-	names := imgh.VariantNames(icfg)
-	if len(names) > sandbox.MaxOutputs {
-		return reject(imgh.Name, size, sum, verdict.SysInfra)
+	if final.rejected() {
+		return reject(plan, size, sum, final.reasons...)
 	}
 
-	// 4. Sandbox: input O_RDONLY, outputs O_WRONLY|O_CREAT|O_EXCL in the job dir.
-	ro, err := root.Open("input")
-	if err != nil {
-		return out, err
+	// 4. Promote, then record. On DB failure the promoted objects are removed.
+	res := final.wr.Result
+	res.Removed = append(extraRemoved, res.Removed...)
+	out.Status, out.Reasons, out.OutputType, out.Removed = res.Verdict, res.Reasons, res.OutputType, res.Removed
+	if out.Reasons == nil {
+		out.Reasons = []verdict.ReasonCode{}
 	}
-	defer ro.Close()
-	var wouts []*os.File
-	var slots []sandbox.OutputSlot
-	for i, n := range names {
-		f, err := root.OpenFile(n, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return out, err
-		}
-		defer f.Close()
-		wouts = append(wouts, f)
-		slots = append(slots, sandbox.OutputSlot{FD: sandbox.FDFirstOutput + i, Variant: n})
-	}
-	sbx := pol.Sandbox
-	res, err := p.sb.Run(ctx, sandbox.Request{
-		Binary: p.cfg.WorkerBin,
-		Spec: sandbox.WorkerSpec{
-			JobID: job.JobID, Handler: imgh.Name, InputType: d.Type, InputSize: size,
-			CPUSeconds: sbx.CPUSeconds, OutputMaxBytes: int64(sbx.OutputMaxBytes), Outputs: slots, Config: cfgJSON,
-		},
-		Input: ro, Outputs: wouts,
-		Limits: sandbox.Limits{
-			MemoryMax: int64(sbx.MemoryMax), PidsMax: sbx.PidsMax, CPUSeconds: sbx.CPUSeconds,
-			Wall: time.Duration(sbx.WallSeconds) * time.Second, OutputMaxBytes: int64(sbx.OutputMaxBytes),
-		},
-	})
-	for _, f := range wouts {
-		f.Close()
-	}
-	if err != nil {
-		// Could not sandbox: never fall back to unsandboxed processing.
-		log.Error("sandbox run failed", "err", err)
-		return reject(imgh.Name, size, sum, verdict.SysInfra)
-	}
-	out.Sandbox = &res.Stats
-	if res.Kill != "" {
-		log.Warn("worker killed", "reason", res.Stats.KillReason, "code", res.Kill)
-		return reject(imgh.Name, size, sum, res.Kill)
-	}
-
-	// 5. TB3: the worker's claims are checked against files the orchestrator opens.
-	rd := map[string]*os.File{}
-	for _, n := range names {
-		f, err := root.Open(n)
-		if err != nil {
-			return out, err
-		}
-		defer f.Close()
-		rd[n] = f
-	}
-	wr, vouts, err := tb3.Validate(res.Result, res.ResultOverflow, tb3.Expectation{
-		JobID: job.JobID, Handler: imgh.Name, OutputTypes: imgh.OutputTypes, Outputs: rd, Order: names,
-		OutputMaxBytes: int64(sbx.OutputMaxBytes), MaxWidth: icfg.MaxWidth, MaxHeight: icfg.MaxHeight,
-	})
-	if err != nil {
-		log.Warn("worker result failed TB3 validation", "err", err)
-		return reject(imgh.Name, size, sum, verdict.SbxInvalidResult)
-	}
-	if wr.Result.Verdict == verdict.Rejected {
-		return reject(imgh.Name, size, sum, wr.Result.Reasons...)
-	}
-
-	// 6. Promote, then record. On DB failure the promoted objects are removed.
-	out.Status, out.Reasons, out.OutputType, out.Removed = wr.Result.Verdict, wr.Result.Reasons, wr.Result.OutputType, wr.Result.Removed
 	out.Outputs = map[string]string{}
 	var promoted []string
 	cleanup := func() {
@@ -348,7 +400,8 @@ func (p *Pipeline) run(ctx context.Context, job Job, rec fileRecord, log *slog.L
 			_ = p.store.Delete(context.WithoutCancel(ctx), storage.BucketClean, k)
 		}
 	}
-	for _, o := range vouts {
+	var metas []verdict.OutputMeta
+	for _, o := range final.outs {
 		key, err := storage.Key(job.TenantID, job.FileID, o.Variant)
 		if err != nil {
 			cleanup()
@@ -364,8 +417,10 @@ func (p *Pipeline) run(ctx context.Context, job Job, rec fileRecord, log *slog.L
 		}
 		promoted = append(promoted, key)
 		out.Outputs[o.Variant] = key
+		metas = append(metas, o.OutputMeta)
 	}
-	if err := p.finish(ctx, job, rec, out, wr.Handler+"@"+wr.HandlerVersion, sum, size, &wr); err != nil {
+	wr := verdict.WorkerResult{JobID: job.JobID, Handler: plan, HandlerVersion: planVersion, Result: res, Outputs: metas}
+	if err := p.finish(ctx, job, rec, out, plan+"@"+planVersion, sum, size, &wr); err != nil {
 		cleanup()
 		return out, err
 	}
@@ -391,6 +446,13 @@ func (p *Pipeline) finish(ctx context.Context, job Job, rec fileRecord, out Outc
 			}
 		}
 	}
+	outputs := map[string]any{}
+	if wr != nil {
+		for _, m := range wr.Outputs {
+			outputs[m.Variant] = map[string]any{"key": out.Outputs[m.Variant], "sha256": m.SHA256, "type": m.Type, "size": m.Size}
+		}
+	}
+	outputsJSON, _ := json.Marshal(outputs)
 	var sbxStats any
 	if out.Sandbox != nil {
 		sbxStats, _ = json.Marshal(out.Sandbox)
@@ -417,10 +479,10 @@ func (p *Pipeline) finish(ctx context.Context, job Job, rec fileRecord, out Outc
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO verdicts
 				(file_id, tenant_id, verdict, reasons, removed, signals, stats, policy_version, handler, handler_version,
-				 output_key, output_type, output_sha256, sandbox_stats)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+				 output_key, output_type, output_sha256, sandbox_stats, outputs)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
 				job.FileID, job.TenantID, string(out.Status), reasons, removed, signals, stats, out.PolicyVersion,
-				hName, hVer, outKey, outType, outSHA, sbxStats); err != nil {
+				hName, hVer, outKey, outType, outSHA, sbxStats, outputsJSON); err != nil {
 				return err
 			}
 			tag, err := tx.Exec(ctx, `UPDATE files SET status=$3, detected_type=$4, input_size=$5, input_sha256=$6, updated_at=now()

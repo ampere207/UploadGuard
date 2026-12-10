@@ -91,7 +91,7 @@ func Validate(raw []byte, overflow bool, exp Expectation) (verdict.WorkerResult,
 	if len(wr.Outputs) != len(exp.Order) {
 		return wr, nil, fail("output count mismatch")
 	}
-	if !slices.Contains(exp.OutputTypes, r.OutputType) {
+	if len(exp.Order) > 0 && !slices.Contains(exp.OutputTypes, r.OutputType) {
 		return wr, nil, fail("output type not allowed for handler")
 	}
 	var total int64
@@ -124,10 +124,15 @@ func Validate(raw []byte, overflow bool, exp Expectation) (verdict.WorkerResult,
 		if !d.OK() || d.Type != m.Type {
 			return wr, nil, fail("output does not re-detect as declared type")
 		}
-		w, h, err := decodeConfig(f, size, d.Type)
-		if err != nil || w != m.Width || h != m.Height || w <= 0 || h <= 0 ||
-			(exp.MaxWidth > 0 && w > exp.MaxWidth) || (exp.MaxHeight > 0 && h > exp.MaxHeight) {
-			return wr, nil, fail("output dimensions invalid")
+		if d.Type == detect.TypePNG || d.Type == detect.TypeJPEG {
+			w, h, err := decodeConfig(f, size, d.Type)
+			if err != nil || w != m.Width || h != m.Height || w <= 0 || h <= 0 ||
+				(exp.MaxWidth > 0 && w > exp.MaxWidth) || (exp.MaxHeight > 0 && h > exp.MaxHeight) {
+				return wr, nil, fail("output dimensions invalid")
+			}
+		} else if m.Width != 0 || m.Height != 0 {
+			// Non-raster outputs (SVG, ZIP) are checked by a sandboxed verify step.
+			return wr, nil, fail("dimensions claimed for non-raster output")
 		}
 		outs = append(outs, Output{OutputMeta: m, File: f})
 	}
