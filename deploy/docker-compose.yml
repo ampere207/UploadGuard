@@ -38,6 +38,14 @@ services:
     environment:
       MINIO_ROOT_USER: ${UG_MINIO_USER:-uploadguard}
       MINIO_ROOT_PASSWORD: ${UG_MINIO_PASSWORD:-uploadguard-dev-secret}
+      # Object-created events → Redis list (spec §7.3 flow B); ug-orchestrator bridges
+      # them into jobs for presigned uploads.
+      MINIO_NOTIFY_REDIS_ENABLE_PRIMARY: "on"
+      MINIO_NOTIFY_REDIS_ADDRESS_PRIMARY: "redis:6379"
+      MINIO_NOTIFY_REDIS_KEY_PRIMARY: "ug:s3events"
+      MINIO_NOTIFY_REDIS_FORMAT_PRIMARY: "access"
+    depends_on:
+      redis: { condition: service_healthy }
     ports: ["127.0.0.1:${UG_MINIO_PORT:-59000}:9000", "127.0.0.1:${UG_MINIO_CONSOLE_PORT:-59001}:9001"]
     volumes: [miniodata:/data]
     healthcheck:
@@ -55,6 +63,7 @@ services:
       MC_HOST_ug: http://${UG_MINIO_USER:-uploadguard}:${UG_MINIO_PASSWORD:-uploadguard-dev-secret}@minio:9000
       UG_API_S3_SECRET_KEY: ${UG_API_S3_SECRET_KEY:-ug-api-dev-secret}
       UG_ORCH_S3_SECRET_KEY: ${UG_ORCH_S3_SECRET_KEY:-ug-orchestrator-dev-secret}
+      UG_SERVE_S3_SECRET_KEY: ${UG_SERVE_S3_SECRET_KEY:-ug-serve-dev-secret}
     volumes: ["./minio:/policies:ro"]
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -69,15 +78,19 @@ services:
         mc admin policy create ug ug-orchestrator /policies/ug-orchestrator.json
         mc admin user add ug ug-api "$$UG_API_S3_SECRET_KEY"
         mc admin user add ug ug-orchestrator "$$UG_ORCH_S3_SECRET_KEY"
+        mc admin policy create ug ug-serve /policies/ug-serve.json
+        mc admin user add ug ug-serve "$$UG_SERVE_S3_SECRET_KEY"
         mc admin policy attach ug ug-api --user ug-api >/dev/null 2>&1 || true
         mc admin policy attach ug ug-orchestrator --user ug-orchestrator >/dev/null 2>&1 || true
-        for u in ug-api ug-orchestrator; do
+        mc admin policy attach ug ug-serve --user ug-serve >/dev/null 2>&1 || true
+        for u in ug-api ug-orchestrator ug-serve; do
           info=$$(mc admin user info ug $$u)
           case "$$info" in
             *"PolicyName: $$u"*) echo "principal $$u ok" ;;
             *) echo "policy not attached to $$u" >&2; exit 1 ;;
           esac
         done
+        mc event add ug/ug-quarantine arn:minio:sqs::PRIMARY:redis --event put --ignore-existing
         mc ls ug
     restart: "no"
     profiles: ["init"]
