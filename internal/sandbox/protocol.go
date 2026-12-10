@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 // File descriptor layout inside the worker (spec §8.6).
@@ -32,6 +34,7 @@ type WorkerSpec struct {
 	OutputMaxBytes int64           `json:"output_max_bytes"`
 	Outputs        []OutputSlot    `json:"outputs"`
 	Config         json.RawMessage `json:"config,omitempty"`
+	Tool           string          `json:"tool,omitempty"`  // absolute path of a native tool (exec handlers)
 	Probe          string          `json:"probe,omitempty"` // canary build only
 }
 
@@ -52,8 +55,12 @@ func (s *WorkerSpec) Validate() error {
 	if s.InputSize <= 0 || s.CPUSeconds <= 0 || s.OutputMaxBytes <= 0 {
 		return errors.New("spec: sizes and limits must be positive")
 	}
-	if len(s.Outputs) == 0 || len(s.Outputs) > MaxOutputs {
-		return fmt.Errorf("spec: need 1..%d outputs", MaxOutputs)
+	// Verify handlers have no outputs; every other handler needs at least one.
+	if len(s.Outputs) > MaxOutputs || (len(s.Outputs) == 0) != strings.HasSuffix(s.Handler, "_verify") {
+		return fmt.Errorf("spec: bad output count for handler (max %d)", MaxOutputs)
+	}
+	if s.Tool != "" && (!filepath.IsAbs(s.Tool) || filepath.Clean(s.Tool) != s.Tool) {
+		return errors.New("spec: tool must be a clean absolute path")
 	}
 	seen := map[string]bool{}
 	for i, o := range s.Outputs {
@@ -70,3 +77,13 @@ func (s *WorkerSpec) Validate() error {
 
 // CanaryHandler is the self-test handler name, present only in ug-worker-canary.
 const CanaryHandler = "canary"
+
+// Handler names known to ug-worker.
+const (
+	HandlerImage       = "image"
+	HandlerSVGSanitize = "svg_sanitize"
+	HandlerSVGVerify   = "svg_verify"
+	HandlerSVGRender   = "svg_render" // execs resvg; no result JSON
+	HandlerZIP         = "zip"
+	HandlerZIPVerify   = "zip_verify"
+)

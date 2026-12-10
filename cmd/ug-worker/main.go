@@ -20,6 +20,7 @@ import (
 	"runtime/debug"
 
 	"github.com/ampere207/uploadguard/internal/handlers/image"
+	"github.com/ampere207/uploadguard/internal/handlers/svg"
 	"github.com/ampere207/uploadguard/internal/sandbox"
 	"github.com/ampere207/uploadguard/internal/sandbox/confine"
 	"github.com/ampere207/uploadguard/internal/verdict"
@@ -57,6 +58,13 @@ func run(args []string) int {
 		spec.Handler != *handlerName || spec.JobID != *jobID {
 		fmt.Fprintln(os.Stderr, "ug-worker: invalid spec")
 		return 4
+	}
+	if spec.Handler == sandbox.HandlerSVGRender {
+		var c svg.Config
+		if strictJSON(spec.Config, &c) != nil {
+			return 4
+		}
+		return execRender(&spec, c.RasterSize) // confines itself, then execs resvg
 	}
 	h, ok := handlers[spec.Handler]
 	if !ok {

@@ -31,6 +31,8 @@ var probes = []probe{
 	{"env", []string{"blocked"}, 0},   // no secrets/extra env
 	{"open_file", []string{"blocked"}, 0},
 	{"landlock_only", []string{"blocked"}, 0}, // Landlock without seccomp → EACCES
+	{"exec_profile", []string{"blocked"}, 0},  // native-tool profile: no /etc, no /tmp, no other exec
+	{"exec_socket", []string{string(verdict.SbxViolation)}, 0},
 	{"create_file", []string{"blocked"}, 0},
 	{"socket", []string{string(verdict.SbxViolation)}, 0},
 	{"connect", []string{string(verdict.SbxViolation)}, 0},
@@ -70,8 +72,10 @@ var selftestLimits = Limits{MemoryMax: 64 << 20, PidsMax: 16, CPUSeconds: 1, Wal
 
 // SelfTest runs every canary probe through the same spawn path and TB3 validator as
 // real jobs. The orchestrator must refuse to process jobs unless Report.OK.
-func SelfTest(ctx context.Context, m *Manager, canaryBin, workDir string) Report {
+// toolBin is the native tool (resvg) whose exec profile is probed; it must exist.
+func SelfTest(ctx context.Context, m *Manager, canaryBin, toolBin, workDir string) Report {
 	rep := Report{}
+	toolBin = filepath.Clean(toolBin)
 	if m == nil {
 		rep.Error = "sandbox manager unavailable"
 		return rep
@@ -87,9 +91,13 @@ func SelfTest(ctx context.Context, m *Manager, canaryBin, workDir string) Report
 		rep.Error = "canary binary missing"
 		return rep
 	}
+	if st, err := os.Stat(toolBin); err != nil || !filepath.IsAbs(toolBin) || st.Mode()&0o111 == 0 {
+		rep.Error = "native tool (resvg) missing or not executable"
+		return rep
+	}
 	rep.OK = true
 	for _, p := range probes {
-		got, wall, err := runProbe(ctx, m, canaryBin, workDir, p)
+		got, wall, err := runProbe(ctx, m, canaryBin, toolBin, workDir, p)
 		if err != nil {
 			got = "error: " + err.Error()
 		}
@@ -113,7 +121,7 @@ func contains(xs []string, s string) bool {
 	return false
 }
 
-func runProbe(ctx context.Context, m *Manager, bin, workDir string, p probe) (string, int64, error) {
+func runProbe(ctx context.Context, m *Manager, bin, tool, workDir string, p probe) (string, int64, error) {
 	dir, err := os.MkdirTemp(workDir, "selftest-")
 	if err != nil {
 		return "", 0, err
@@ -144,7 +152,7 @@ func runProbe(ctx context.Context, m *Manager, bin, workDir string, p probe) (st
 		Spec: WorkerSpec{
 			JobID: jobID, Handler: CanaryHandler, InputType: "application/octet-stream", InputSize: 13,
 			CPUSeconds: lim.CPUSeconds, OutputMaxBytes: lim.OutputMaxBytes,
-			Outputs: []OutputSlot{{FD: FDFirstOutput, Variant: "original"}}, Probe: p.name,
+			Outputs: []OutputSlot{{FD: FDFirstOutput, Variant: "original"}}, Probe: p.name, Tool: tool,
 		},
 		Input: in, Outputs: []*os.File{out}, Limits: lim,
 	})

@@ -32,6 +32,13 @@ func init() {
 		if spec.Handler == sandbox.CanaryHandler && spec.Probe == "landlock_only" {
 			return confine.ApplyWithoutSeccomp(c)
 		}
+		if spec.Handler == sandbox.CanaryHandler && (spec.Probe == "exec_profile" || spec.Probe == "exec_socket") {
+			rules, err := confine.NativeToolRules(spec.Tool) // same rules svg_render uses for resvg
+			if err != nil {
+				return err
+			}
+			return confine.ApplyExec(c, rules)
+		}
 		return full(spec, c)
 	}
 }
@@ -78,6 +85,20 @@ func runCanary(spec *sandbox.WorkerSpec, in *os.File, outs []*countingWriter) (v
 		if err == nil {
 			f.Close()
 		}
+		return blockedIf(err)
+	case "exec_profile": // native-tool profile: only the tool, loader and libs are reachable
+		if f, err := os.Open("/etc/passwd"); err == nil {
+			f.Close()
+			return outcome("escaped")
+		}
+		if f, err := os.Create("/tmp/ug-canary-escape"); err == nil {
+			f.Close()
+			return outcome("escaped")
+		}
+		err := syscall.Exec("/bin/sh", []string{"sh", "-c", "true"}, nil)
+		return blockedIf(err) // only reached if exec failed
+	case "exec_socket": // the exec profile still kills network syscalls
+		_, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
 		return blockedIf(err)
 	case "landlock_only": // seccomp not loaded: Landlock alone must deny with EACCES
 		f, err := os.Open("/etc/passwd")

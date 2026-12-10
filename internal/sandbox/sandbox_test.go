@@ -21,11 +21,13 @@ import (
 	"github.com/ampere207/uploadguard/internal/verdict/tb3"
 )
 
+var resvgBin = os.Getenv("UG_RESVG_BIN")
+
 func env(t *testing.T) (*Manager, string, string) {
 	t.Helper()
 	worker, canary := os.Getenv("UG_WORKER_BIN"), os.Getenv("UG_CANARY_BIN")
-	if worker == "" || canary == "" {
-		t.Skip("SKIP: UG_WORKER_BIN/UG_CANARY_BIN not set; run `make test-sandbox`")
+	if worker == "" || canary == "" || resvgBin == "" {
+		t.Skip("SKIP: UG_WORKER_BIN/UG_CANARY_BIN/UG_RESVG_BIN not set; run `make test-sandbox`")
 	}
 	m, err := NewManager("")
 	if err != nil {
@@ -36,7 +38,7 @@ func env(t *testing.T) (*Manager, string, string) {
 
 func TestSelfTestPasses(t *testing.T) {
 	m, _, canary := env(t)
-	rep := SelfTest(context.Background(), m, canary, t.TempDir())
+	rep := SelfTest(context.Background(), m, canary, resvgBin, t.TempDir())
 	for _, p := range rep.Probes {
 		t.Logf("%-14s want=%-22s got=%-12s pass=%v %dms", p.Probe, p.Want, p.Got, p.Pass, p.WallMS)
 	}
@@ -47,10 +49,13 @@ func TestSelfTestPasses(t *testing.T) {
 
 func TestSelfTestFailsClosedWithoutCanary(t *testing.T) {
 	m, _, _ := env(t)
-	if rep := SelfTest(context.Background(), m, "/nonexistent/ug-worker-canary", t.TempDir()); rep.OK {
+	if rep := SelfTest(context.Background(), m, "/nonexistent/ug-worker-canary", resvgBin, t.TempDir()); rep.OK {
 		t.Fatal("self-test must fail when the canary is missing")
 	}
-	if rep := SelfTest(context.Background(), nil, "/bin/true", t.TempDir()); rep.OK {
+	if rep := SelfTest(context.Background(), m, canaryPath(), "/nonexistent/resvg", t.TempDir()); rep.OK {
+		t.Fatal("self-test must fail when the native tool is missing")
+	}
+	if rep := SelfTest(context.Background(), nil, "/bin/true", resvgBin, t.TempDir()); rep.OK {
 		t.Fatal("self-test must fail without a sandbox manager")
 	}
 }
@@ -147,3 +152,5 @@ func TestImageResourceLimits(t *testing.T) {
 		t.Fatalf("orphan job cgroups: %v", left)
 	}
 }
+
+func canaryPath() string { return os.Getenv("UG_CANARY_BIN") }
