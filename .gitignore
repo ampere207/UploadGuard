@@ -4,3 +4,9 @@
 .env
 .claude/settings.local.json
 /third_party/
+# Generated corpus (regenerate with `make corpus`; manifest.yaml is committed)
+/eval/corpus/benign/gen/
+/eval/corpus/adversarial/gen/
+/eval/corpus/benign/local/
+/eval/report/results.json
+/eval/.run/

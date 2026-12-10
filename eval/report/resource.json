@@ -1,0 +1,101 @@
+[
+  {
+    "name": "zip ratio bomb (64 MiB of zeros)",
+    "want": "UG-ZIP-004",
+    "got": "UG-ZIP-004",
+    "wall_ms": 313,
+    "wall_budget_ms": 46000,
+    "peak_memory_bytes": 142237696,
+    "orchestrator_max_rss_kb": 36516,
+    "orphans": 0,
+    "pass": true
+  },
+  {
+    "name": "pdf flate bomb (300 MiB)",
+    "want": "UG-PDF-004|UG-SBX-002",
+    "got": "UG-PDF-004",
+    "wall_ms": 956,
+    "wall_budget_ms": 31000,
+    "peak_memory_bytes": 481021952,
+    "orchestrator_max_rss_kb": 37156,
+    "orphans": 0,
+    "pass": true
+  },
+  {
+    "name": "png header bomb (100k x 100k)",
+    "want": "UG-IMG-001",
+    "got": "UG-IMG-001",
+    "wall_ms": 44,
+    "wall_budget_ms": 11000,
+    "peak_memory_bytes": 6840320,
+    "orchestrator_max_rss_kb": 37668,
+    "orphans": 0,
+    "pass": true
+  },
+  {
+    "name": "png decompression within limits (40 MP)",
+    "want": "UG-SBX-002|accepted",
+    "got": "UG-SBX-002",
+    "wall_ms": 1332,
+    "wall_budget_ms": 11000,
+    "peak_memory_bytes": 268435456,
+    "orchestrator_max_rss_kb": 38436,
+    "orphans": 0,
+    "pass": true
+  },
+  {
+    "name": "gif frame bomb (400 frames)",
+    "want": "UG-IMG-002",
+    "got": "UG-IMG-002",
+    "wall_ms": 87,
+    "wall_budget_ms": 11000,
+    "peak_memory_bytes": 0,
+    "orchestrator_max_rss_kb": 39076,
+    "orphans": 0,
+    "pass": true
+  },
+  {
+    "name": "xlsx cell bomb (2.1M cells)",
+    "want": "UG-OOXML-006|UG-ZIP-004",
+    "got": "UG-ZIP-004",
+    "wall_ms": 225,
+    "wall_budget_ms": 46000,
+    "peak_memory_bytes": 74952704,
+    "orchestrator_max_rss_kb": 39460,
+    "orphans": 0,
+    "pass": true
+  },
+  {
+    "name": "svg depth bomb",
+    "want": "UG-SVG-002",
+    "got": "UG-SVG-002",
+    "wall_ms": 19,
+    "wall_budget_ms": 11000,
+    "peak_memory_bytes": 6955008,
+    "orchestrator_max_rss_kb": 39844,
+    "orphans": 0,
+    "pass": true
+  },
+  {
+    "name": "svg token bomb",
+    "want": "UG-SVG-002",
+    "got": "UG-SVG-002",
+    "wall_ms": 76,
+    "wall_budget_ms": 11000,
+    "peak_memory_bytes": 8536064,
+    "orchestrator_max_rss_kb": 40484,
+    "orphans": 0,
+    "pass": true
+  },
+  {
+    "name": "pdf render hang (rasterize, 2 s CPU)",
+    "want": "UG-SBX-001",
+    "got": "UG-SBX-001",
+    "wall_ms": 3050,
+    "wall_budget_ms": 5000,
+    "peak_memory_bytes": 116686848,
+    "orchestrator_max_rss_kb": 42020,
+    "orphans": 0,
+    "pass": true
+  }
+]

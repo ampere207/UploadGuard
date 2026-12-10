@@ -16,6 +16,7 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"io"
 	"sort"
 	"strings"
 )
@@ -192,6 +193,66 @@ func zipParts(parts map[string]string) []byte {
 	for _, n := range names {
 		f, _ := w.Create(n)
 		_, _ = f.Write([]byte(parts[n]))
+	}
+	_ = w.Close()
+	return b.Bytes()
+}
+
+// JPEGWithEXIF encodes img and inserts an APP1/Exif segment with the given
+// orientation (1–8) and, if gps, a GPS IFD pointer (benign: no coordinates).
+func JPEGWithEXIF(img image.Image, quality int, orientation uint16, gps bool) []byte {
+	var j bytes.Buffer
+	_ = jpeg.Encode(&j, img, &jpeg.Options{Quality: quality})
+	n := uint16(1)
+	if gps {
+		n = 2
+	}
+	t := []byte("II*\x00\x08\x00\x00\x00")
+	t = binary.LittleEndian.AppendUint16(t, n)
+	t = binary.LittleEndian.AppendUint16(t, 0x0112)
+	t = binary.LittleEndian.AppendUint16(t, 3)
+	t = binary.LittleEndian.AppendUint32(t, 1)
+	t = binary.LittleEndian.AppendUint32(t, uint32(orientation))
+	if gps {
+		t = binary.LittleEndian.AppendUint16(t, 0x8825)
+		t = binary.LittleEndian.AppendUint16(t, 4)
+		t = binary.LittleEndian.AppendUint32(t, 1)
+		t = binary.LittleEndian.AppendUint32(t, 0)
+	}
+	t = append(t, 0, 0, 0, 0)
+	seg := append([]byte("Exif\x00\x00"), t...)
+	b := j.Bytes()
+	out := append([]byte{}, b[:2]...)
+	out = append(out, 0xFF, 0xE1)
+	out = binary.BigEndian.AppendUint16(out, uint16(len(seg)+2))
+	out = append(out, seg...)
+	return append(out, b[2:]...)
+}
+
+// ZIPEntry is one raw entry for ZIPRaw.
+type ZIPEntry struct {
+	Name   string
+	Data   []byte
+	Header func(*zip.FileHeader) // optional mutation (mode, flags, method)
+	Raw    bool                  // write Data as-is with CreateRaw (sizes/CRC from Header)
+}
+
+// ZIPRaw builds an archive entry by entry, allowing hostile headers for corpus cases.
+func ZIPRaw(entries ...ZIPEntry) []byte {
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	for _, e := range entries {
+		fh := &zip.FileHeader{Name: e.Name, Method: zip.Deflate}
+		if e.Header != nil {
+			e.Header(fh)
+		}
+		var f io.Writer
+		if e.Raw {
+			f, _ = w.CreateRaw(fh)
+		} else {
+			f, _ = w.CreateHeader(fh)
+		}
+		_, _ = f.Write(e.Data)
 	}
 	_ = w.Close()
 	return b.Bytes()

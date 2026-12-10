@@ -14,7 +14,7 @@ DELEGATED := systemd-run --user --scope -q -p Delegate=yes
 DEV_ENV := set -a && source deploy/dev.env && set +a
 DEV_ENV_ABS := set -a && source $(CURDIR)/deploy/dev.env && set +a
 
-.PHONY: build test lint fuzz-short compose-up compose-down migrate tools workers selftest test-integration test-sandbox demo
+.PHONY: corpus eval oracle fuzz-long test-resource build test lint fuzz-short compose-up compose-down migrate tools workers selftest test-integration test-sandbox demo
 
 # Native tools, pinned by version and digest (spec §13). Downloaded into
 # third_party/bin (git-ignored); never installed system-wide.
@@ -33,7 +33,7 @@ test:
 lint:
 	go vet ./...
 	go vet -tags selftest ./cmd/ug-worker
-	go vet -tags sandbox,integration ./internal/...
+	go vet -tags sandbox,integration ./internal/... ./eval/...
 ifneq ($(STATICCHECK),)
 	$(STATICCHECK) ./...
 else
@@ -75,12 +75,15 @@ test-sandbox: workers
 	go test -c -race -tags sandbox -o bin/sandbox.test ./internal/sandbox
 	go test -c -race -tags sandbox -o bin/jobs.test ./internal/jobs
 	go test -c -race -tags sandbox -o bin/api.test ./internal/api
+	go test -c -tags sandbox -o bin/resource.test ./eval/resource
 	$(DEV_ENV) && UG_WORKER_BIN=$(CURDIR)/bin/ug-worker UG_CANARY_BIN=$(CURDIR)/bin/ug-worker-canary UG_RESVG_BIN=$(CURDIR)/bin/resvg \
 		$(DELEGATED) bin/sandbox.test -test.v -test.count=1
 	$(DEV_ENV) && UG_WORKER_BIN=$(CURDIR)/bin/ug-worker UG_CANARY_BIN=$(CURDIR)/bin/ug-worker-canary UG_RESVG_BIN=$(CURDIR)/bin/resvg \
 		UG_POLICY_DIR=$(CURDIR)/policies $(DELEGATED) bin/jobs.test -test.v -test.count=1
 	cd internal/api && $(DEV_ENV_ABS) && UG_WORKER_BIN=$(CURDIR)/bin/ug-worker UG_CANARY_BIN=$(CURDIR)/bin/ug-worker-canary \
 		UG_RESVG_BIN=$(CURDIR)/bin/resvg $(DELEGATED) $(CURDIR)/bin/api.test -test.v -test.count=1
+	cd eval/resource && $(DEV_ENV_ABS) && UG_WORKER_BIN=$(CURDIR)/bin/ug-worker UG_CANARY_BIN=$(CURDIR)/bin/ug-worker-canary \
+		UG_RESVG_BIN=$(CURDIR)/bin/resvg $(DELEGATED) $(CURDIR)/bin/resource.test -test.v -test.count=1
 
 # Burp-style API tampering tests against real Postgres/Redis/MinIO (no sandbox needed).
 test-integration:
@@ -99,3 +102,21 @@ compose-down:
 
 migrate:
 	bash deploy/migrate.sh
+
+# Phase 4 evaluation ---------------------------------------------------------------
+corpus:
+	go run ./eval/corpus/gen -out eval/corpus
+
+# Full-stack corpus evaluation → eval/report/{results.json,REPORT.md}.
+eval: workers corpus
+	eval/stack.sh start
+	$(DEV_ENV) && UG_EVAL_KEY=$$(eval/stack.sh key) go run ./eval/runner -api http://127.0.0.1:8080 ; s=$$?; eval/stack.sh stop; exit $$s
+
+# Browser execution oracle (spec §14.3): needs Chromium and a previous `make eval`.
+oracle: workers
+	eval/stack.sh start
+	$(DEV_ENV) && UG_EVAL_KEY=$$(eval/stack.sh key) go run ./eval/oracle ; s=$$?; eval/stack.sh stop; exit $$s
+
+# Nightly-length fuzzing (spec §14.2): make fuzz-long FUZZTIME=10m
+fuzz-long:
+	$(MAKE) fuzz-short FUZZTIME=$(or $(FUZZTIME_LONG),10m)
