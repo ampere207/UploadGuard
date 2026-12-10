@@ -218,5 +218,13 @@ func FuzzPDFValidate(f *testing.F) {
 		if vr, _ := Process(v, bytes.NewReader(o), int64(len(o)), nil); vr.Verdict != verdict.Clean {
 			t.Fatalf("accepted input whose output fails verify: %v", vr.Reasons)
 		}
+		// §14.2 property 2: the output re-detects as a structurally valid PDF.
+		if d := detect.Detect(bytes.NewReader(o), int64(len(o)), detect.Limits{}); !d.OK() || d.Type != detect.TypePDF {
+			t.Fatalf("output does not re-detect as PDF: %+v", d)
+		}
+		// §14.2 property 5: the rewrite stays within the decompression budget.
+		if int64(len(o)) > c.MaxDecompressed+int64(len(b))+1<<20 {
+			t.Fatalf("output %d bytes over budget", len(o))
+		}
 	})
 }

@@ -225,6 +225,18 @@ func FuzzImage(f *testing.F) {
 		if od.Width > c.MaxWidth || od.Height > c.MaxHeight {
 			t.Fatal("output exceeds dimension cap")
 		}
+		// §14.2 property 5: output within the size cap (uncompressed RGBA bound + slack).
+		if int64(len(o)) > int64(c.MaxWidth*c.MaxHeight*4)+64<<10 {
+			t.Fatalf("output %d bytes exceeds cap", len(o))
+		}
+		// §14.2 property 3: idempotence for the lossless canonical encoder (PNG).
+		if res.OutputType == detect.TypePNG {
+			var again bytes.Buffer
+			r2, _ := Process(c, bytes.NewReader(o), int64(len(o)), detect.TypePNG, []Output{{Variant: "original", W: &again}})
+			if r2.Verdict != verdict.Clean || !bytes.Equal(o, again.Bytes()) {
+				t.Fatalf("PNG output not idempotent (%s)", r2.Verdict)
+			}
+		}
 	})
 }
 

@@ -106,5 +106,16 @@ func FuzzText(f *testing.F) {
 		if len(out) > 0 && (!d.OK() || d.Type != detect.TypeText) {
 			t.Fatalf("canonical output does not re-detect as text: %+v", d)
 		}
+		// §14.2 property 5: canonical output stays within a bound of the input.
+		if len(out) > 2*len(s)+2 {
+			t.Fatalf("output %d bytes for %d input bytes", len(out), len(s))
+		}
+		// §14.2 property 3: canonicalizing canonical text changes nothing.
+		if len(out) > 0 {
+			res2, out2, _ := run(cfg(), out)
+			if res2.Verdict == verdict.Rejected || out2 != out {
+				t.Fatalf("not idempotent: %s\n%q\n%q", res2.Verdict, out, out2)
+			}
+		}
 	})
 }

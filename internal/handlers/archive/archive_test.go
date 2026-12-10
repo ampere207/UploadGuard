@@ -192,5 +192,14 @@ func FuzzZIP(f *testing.F) {
 		if err := Verify(c, bytes.NewReader(o), int64(len(o))); err != nil {
 			t.Fatalf("output fails Verify: %v", err)
 		}
+		// §14.2 property 5: output within the total budget.
+		if int64(len(o)) > c.MaxTotal+1<<20 {
+			t.Fatalf("output %d bytes over budget", len(o))
+		}
+		// §14.2 property 3 (structural): re-processing keeps the entry set.
+		var again bytes.Buffer
+		if r2 := Process(c, bytes.NewReader(o), int64(len(o)), &again); r2.Verdict == verdict.Rejected || r2.Stats.Entries != res.Stats.Entries {
+			t.Fatalf("re-processing canonical output: %s %v (%d vs %d entries)", r2.Verdict, r2.Reasons, r2.Stats.Entries, res.Stats.Entries)
+		}
 	})
 }
