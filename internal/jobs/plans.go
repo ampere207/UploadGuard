@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"slices"
 
 	"github.com/ampere207/uploadguard/internal/detect"
 	imgh "github.com/ampere207/uploadguard/internal/handlers/image"
@@ -88,6 +89,11 @@ func envelopeResult(name, version string, content, fin stepResult, promote []tb3
 		}
 	}
 	res.Removed = removed
+	for _, r := range content.wr.Result.Reasons { // keep content-step evidence (e.g. UG-AI-001)
+		if !slices.Contains(res.Reasons, r) {
+			res.Reasons = append(res.Reasons, r)
+		}
+	}
 	if len(promote) > 0 {
 		res.OutputType = promote[0].Type
 	}

@@ -125,11 +125,12 @@ func Process(c Config, in io.ReaderAt, size int64, outs []io.Writer) (verdict.Re
 		return verdict.Reject(verdict.SbxInvalidResult), nil
 	}
 	res.OutputType = outType
-	res.Signals = map[string]any{"csv_formula_cells": formulas}
+	res.Signals = map[string]any{"csv_formula_cells": formulas, "invisible_stripped": map[string]int(st)}
 	metas := []verdict.OutputMeta{{Variant: VariantOriginal, Type: outType}}
 
 	if c.Envelope {
 		b := ingest.NewBuilder(c.Ingest, map[string]any{"detected_type": outType})
+		b.MergeStripped(st) // canonicalization already stripped these; keep the evidence
 		if records != nil {
 			var tsv strings.Builder
 			for _, r := range records { // original values (not neutralized): the envelope is not a spreadsheet

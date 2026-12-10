@@ -159,6 +159,9 @@ func ProcessWithEnvelope(c Config, in io.ReaderAt, size int64, out, env io.Write
 		}
 		keep = append(keep, kept{name: canonicalName(e.name, res.OutputType), data: out})
 		if eb != nil && (res.OutputType == detect.TypeText || res.OutputType == detect.TypeCSV) {
+			if st, ok := res.Signals["invisible_stripped"].(map[string]int); ok {
+				eb.MergeStripped(st)
+			}
 			name := ingest.Normalize(e.name, true, ingest.Stripped{})
 			eb.AddText(fmt.Sprintf("entry%d", len(keep)), "archive_entry", map[string]any{"entry": name}, string(out))
 		}

@@ -135,6 +135,15 @@ func chunk(s string, n int) []string {
 	return append(out, s)
 }
 
+// MergeStripped records invisible code points that were stripped before the text
+// reached the builder (e.g. by a handler's canonicalization), so they still count as
+// removed content and as evidence.
+func (b *Builder) MergeStripped(st Stripped) {
+	for k, n := range st {
+		b.stripped[k] += n
+	}
+}
+
 // AddRemoved records excluded content. hidden marks it as hidden content (a risk
 // indicator).
 func (b *Builder) AddRemoved(r Removed, hidden bool) {
