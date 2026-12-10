@@ -45,6 +45,7 @@ const (
 	SVGDTD               ReasonCode = "UG-SVG-001"
 	SVGLimits            ReasonCode = "UG-SVG-002"
 	SVGContentRemoved    ReasonCode = "UG-SVG-003"
+	SVGMalformed         ReasonCode = "UG-SVG-004"
 	PDFActiveContent     ReasonCode = "UG-PDF-001"
 	PDFEncrypted         ReasonCode = "UG-PDF-002"
 	PDFEmbedded          ReasonCode = "UG-PDF-003"
@@ -85,6 +86,7 @@ var descriptions = map[ReasonCode]string{
 	SVGDTD:               "DTD / entity declaration present",
 	SVGLimits:            "Structural limits exceeded (depth/tokens)",
 	SVGContentRemoved:    "Disallowed content removed (informational, with SANITIZED)",
+	SVGMalformed:         "Malformed XML, non-SVG root, or disallowed processing instruction",
 	PDFActiveContent:     "Active content present (JS/actions)",
 	PDFEncrypted:         "Encrypted PDF",
 	PDFEmbedded:          "Embedded files / rich media / XFA",
