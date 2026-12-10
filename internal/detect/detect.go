@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strings"
 
 	"github.com/ampere207/uploadguard/internal/verdict"
 )
@@ -91,6 +92,9 @@ type Result struct {
 	Width  int    `json:"width,omitempty"`
 	Height int    `json:"height,omitempty"`
 	Frames int    `json:"frames,omitempty"`
+
+	spans        []span // metadata regions (APPn/COM, ancillary chunks, extensions)
+	spanOverflow bool
 }
 
 // OK reports whether a type was identified and its structure validated.
@@ -158,7 +162,7 @@ func Detect(r io.ReaderAt, size int64, lim Limits) (res Result) {
 		walk = func() error { return walkGIF(r, size, lim, &res) }
 	case len(head) >= 12 && bytes.Equal(head[:4], []byte("RIFF")) && bytes.Equal(head[8:12], []byte("WEBP")):
 		res.Type, sigLen = TypeWebP, 12
-		walk = func() error { return walkWebP(head, size) }
+		walk = func() error { return walkWebP(r, head, size, &res) }
 	case bytes.HasPrefix(head, sigPDF):
 		res.Type, sigLen = TypePDF, len(sigPDF)
 		walk = func() error { return walkPDF(tail) }
@@ -189,13 +193,20 @@ func Detect(r io.ReaderAt, size int64, lim Limits) (res Result) {
 		return res
 	}
 
-	// Binary primary types: ambiguity first (cheap, bounded), then the structural walk.
-	if err := scanAmbiguity(head, sigLen, tail, tailOff); err != nil {
+	// Binary primary types: structural walk first (it rejects trailing data and records
+	// the metadata spans), then the ambiguity checks.
+	if err := walk(); err != nil {
 		res.fail(err)
 		return res
 	}
-	if err := walk(); err != nil {
+	if err := containerAmbiguity(head, sigLen, tail, tailOff, size); err != nil {
 		res.fail(err)
+		return res
+	}
+	if res.Type != TypePDF {
+		if err := markupInSpans(r, size, res.spans, res.spanOverflow); err != nil {
+			res.fail(err)
+		}
 	}
 	return res
 }
@@ -213,37 +224,99 @@ func readAt(r io.ReaderAt, off, n int64) ([]byte, error) {
 	return nil, err
 }
 
-// secondarySigs are container/markup signatures that must not appear in the head
-// (after the primary signature) or tail of a binary file. All are >= 4 bytes so the
-// false-positive rate on compressed data is negligible (~68K/2^32 per signature).
-var secondarySigs = [][]byte{
-	[]byte("PK\x03\x04"), []byte("PK\x05\x06"), []byte("PK\x01\x02"),
-	[]byte("%PDF-"), []byte("Rar!\x1a\x07"), []byte("7z\xbc\xaf\x27\x1c"), []byte("\x7fELF"),
-}
+// Ambiguity (spec §8.4 step 2). Short markup signatures are only meaningful where a
+// parser or sniffer could read them as markup: metadata segments, not compressed
+// pixel data, where they occur by chance (≈1 in 10^4 real JPEGs; ADR 0017). Container
+// signatures are checked the way the other format's reader would find them.
 
-// markupSigs are matched case-insensitively.
+// otherArchiveSigs are long (6-byte) signatures readers locate by scanning.
+var otherArchiveSigs = [][]byte{[]byte("Rar!\x1a\x07"), []byte("7z\xbc\xaf\x27\x1c")}
+
+// markupSigs are matched case-insensitively within metadata spans.
 var markupSigs = [][]byte{
 	[]byte("<script"), []byte("<html"), []byte("<!doctype html"), []byte("<svg"), []byte("<?php"),
-	[]byte("<iframe"), []byte("javascript:"),
+	[]byte("<iframe"), []byte("javascript:"), []byte("<body"), []byte("<object"), []byte("<embed"),
 }
 
-// scanAmbiguity looks for secondary signatures in head[skip:] and in the tail
-// (excluding any overlap with the primary signature at offset 0) → UG-TYPE-002.
-func scanAmbiguity(head []byte, skip int, tail []byte, tailOff int64) error {
-	if over := int64(skip) - tailOff; over > 0 {
-		tail = tail[min(over, int64(len(tail))):]
+// span is a metadata region [off, off+n) recorded by a structural walker.
+type span struct{ off, n int64 }
+
+// maxSpans bounds recorded metadata spans; more is itself suspicious.
+const maxSpans = 4096
+
+func (r *Result) addSpan(off, n int64) {
+	if n <= 0 {
+		return
 	}
-	regions := [][]byte{head[min(skip, len(head)):], tail}
-	for _, reg := range regions {
-		for _, s := range secondarySigs {
+	if len(r.spans) >= maxSpans {
+		r.spanOverflow = true
+		return
+	}
+	r.spans = append(r.spans, span{off, n})
+}
+
+// containerAmbiguity rejects files another container reader would also accept:
+// %PDF- within the first 1024 bytes (PDF readers' header search), a ZIP
+// end-of-central-directory record that parses (its comment ends exactly at EOF), or
+// RAR/7z signatures in the head or tail.
+func containerAmbiguity(head []byte, skip int, tail []byte, tailOff, size int64) error {
+	h := head[min(skip, len(head)):min(1024, len(head))]
+	if bytes.Contains(h, sigPDF) {
+		return verdict.Errorf(verdict.TypeAmbiguous, "PDF header within first 1024 bytes")
+	}
+	t := tail
+	if over := int64(skip) - tailOff; over > 0 {
+		t = tail[min(over, int64(len(tail))):]
+	}
+	for _, reg := range [][]byte{head[min(skip, len(head)):], t} {
+		for _, s := range otherArchiveSigs {
 			if bytes.Contains(reg, s) {
-				return verdict.Errorf(verdict.TypeAmbiguous, "secondary container signature present")
+				return verdict.Errorf(verdict.TypeAmbiguous, "archive signature present")
 			}
 		}
-		low := bytes.ToLower(reg)
-		for _, s := range markupSigs {
-			if bytes.Contains(low, s) {
-				return verdict.Errorf(verdict.TypeAmbiguous, "markup signature present in binary file")
+	}
+	for i := 0; i+4 <= len(tail); {
+		k := bytes.Index(tail[i:], sigEOCD)
+		if k < 0 {
+			break
+		}
+		at := i + k
+		if at+eocdLen <= len(tail) {
+			comment := int64(tail[at+20]) | int64(tail[at+21])<<8
+			if tailOff+int64(at)+eocdLen+comment == size {
+				return verdict.Errorf(verdict.TypeAmbiguous, "parseable ZIP end-of-central-directory record")
+			}
+		}
+		i = at + 1
+	}
+	return nil
+}
+
+// markupInSpans scans the walker's metadata spans for markup signatures.
+func markupInSpans(r io.ReaderAt, size int64, spans []span, overflow bool) error {
+	if overflow {
+		return verdict.Errorf(verdict.TypeAmbiguous, "too many metadata segments")
+	}
+	const window = 64 << 10
+	for _, sp := range spans {
+		// Read in windows overlapping by the longest signature length.
+		for off := sp.off; off < sp.off+sp.n; off += window - 16 {
+			n := min(window, sp.off+sp.n-off, size-off)
+			if n <= 0 {
+				break
+			}
+			b, err := readAt(r, off, n)
+			if err != nil {
+				return verdict.Errorf(verdict.ImgCorrupt, "metadata read error")
+			}
+			low := bytes.ToLower(b)
+			for _, s := range markupSigs {
+				if bytes.Contains(low, s) {
+					return verdict.Errorf(verdict.TypeAmbiguous, "markup signature in metadata")
+				}
+			}
+			if off+n >= sp.off+sp.n {
+				break
 			}
 		}
 	}
@@ -257,10 +330,32 @@ func scanZIPHead(head []byte) error {
 	if bytes.Contains(h, sigPDF) {
 		return verdict.Errorf(verdict.TypeAmbiguous, "PDF header within first 1024 bytes of ZIP")
 	}
-	for _, s := range secondarySigs[4:] {
+	for _, s := range otherArchiveSigs {
 		if bytes.Contains(head, s) {
 			return verdict.Errorf(verdict.TypeAmbiguous, "secondary container signature in ZIP head")
 		}
 	}
 	return nil
+}
+
+// DeclaredMatches reports whether a client-declared Content-Type is consistent with
+// the detected type. Parameters (e.g. "; charset=utf-8") and case are ignored, and
+// text/plain, text/csv and text/markdown are one family: the detector reports all
+// UTF-8 text as text/plain (ADR 0001). The declared type is still never used to
+// decide the type, only to report or reject mismatches.
+func DeclaredMatches(declared, detected string) bool {
+	mt := strings.ToLower(strings.TrimSpace(declared))
+	if i := strings.IndexByte(mt, ';'); i >= 0 {
+		mt = strings.TrimSpace(mt[:i])
+	}
+	if mt == detected {
+		return true
+	}
+	if detected == TypeText {
+		switch mt {
+		case TypeText, TypeCSV, TypeMarkdown, "text/x-markdown":
+			return true
+		}
+	}
+	return false
 }

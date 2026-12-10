@@ -212,7 +212,7 @@ func evaluate(p *policy.Policy, r io.ReaderAt, size int64, declared string) scan
 			}
 		}
 	}
-	if declared != "" && d.Type != "" && declared != d.Type {
+	if declared != "" && d.Type != "" && !detect.DeclaredMatches(declared, d.Type) {
 		if p.OnDeclaredTypeMismatch == "warn" {
 			out.Warnings = append(out.Warnings, reason{verdict.TypeDeclaredMismatch, verdict.TypeDeclaredMismatch.Description()})
 		} else {

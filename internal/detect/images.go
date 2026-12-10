@@ -115,6 +115,9 @@ func walkPNG(r io.ReaderAt, size int64, lim Limits, res *Result) error {
 			if typ[0] >= 'A' && typ[0] <= 'Z' && typ != "IDAT" && typ != "PLTE" && typ != "IEND" {
 				return verdict.Errorf(verdict.ImgCorrupt, "PNG chunk %d is an unknown critical chunk", i)
 			}
+			if typ != "IDAT" && typ != "PLTE" && typ != "IEND" {
+				res.addSpan(s.off, n) // ancillary chunk data (tEXt, iTXt, eXIf, …)
+			}
 			if err := s.skip(n, h); err != nil {
 				return corrupt(err, "PNG chunk data")
 			}
@@ -239,6 +242,9 @@ func walkJPEG(r io.ReaderAt, size int64, lim Limits, res *Result) error {
 				break
 			}
 		default:
+			if (m >= 0xE0 && m <= 0xEF) || m == 0xFE {
+				res.addSpan(s.off, n-2) // APPn / COM metadata
+			}
 			if err := s.skip(n-2, nil); err != nil {
 				return corrupt(err, "JPEG segment")
 			}
@@ -308,9 +314,11 @@ func walkGIF(r io.ReaderAt, size int64, lim Limits, res *Result) error {
 			if _, err := s.byte(); err != nil {
 				return corrupt(err, "GIF extension label")
 			}
+			start := s.off
 			if err := subBlocks("GIF extension"); err != nil {
 				return err
 			}
+			res.addSpan(start, s.off-start) // comment/application/plain-text extensions
 		case 0x3B: // trailer
 			if res.Frames == 0 {
 				return verdict.Errorf(verdict.ImgCorrupt, "GIF has no frames")
@@ -322,9 +330,10 @@ func walkGIF(r io.ReaderAt, size int64, lim Limits, res *Result) error {
 	}
 }
 
-// walkWebP checks the RIFF length against the file size and the first chunk FourCC.
-// Full VP8/VP8L validation happens in the sandboxed decoder.
-func walkWebP(head []byte, size int64) error {
+// walkWebP checks the RIFF length against the file size and the first chunk FourCC,
+// and records non-image chunks (EXIF, XMP, unknown) as metadata spans. Full VP8/VP8L
+// validation happens in the sandboxed decoder.
+func walkWebP(r io.ReaderAt, head []byte, size int64, res *Result) error {
 	if len(head) < 16 {
 		return verdict.Errorf(verdict.ImgCorrupt, "truncated WebP header")
 	}
@@ -338,7 +347,28 @@ func walkWebP(head []byte, size int64) error {
 	}
 	switch string(head[12:16]) {
 	case "VP8 ", "VP8L", "VP8X":
-		return nil
+	default:
+		return verdict.Errorf(verdict.ImgCorrupt, "unknown WebP chunk")
 	}
-	return verdict.Errorf(verdict.ImgCorrupt, "unknown WebP chunk")
+	off := int64(12)
+	for i := 0; off+8 <= size; i++ {
+		if i > 1024 {
+			return verdict.Errorf(verdict.ImgCorrupt, "too many WebP chunks")
+		}
+		h, err := readAt(r, off, 8)
+		if err != nil {
+			return corrupt(err, "WebP chunk")
+		}
+		n := int64(binary.LittleEndian.Uint32(h[4:8]))
+		if n > size-off-8 {
+			return verdict.Errorf(verdict.ImgCorrupt, "WebP chunk overruns file")
+		}
+		switch string(h[:4]) {
+		case "VP8 ", "VP8L", "VP8X", "ALPH", "ANIM", "ANMF":
+		default:
+			res.addSpan(off+8, n)
+		}
+		off += 8 + n + n&1
+	}
+	return nil
 }

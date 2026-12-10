@@ -268,7 +268,7 @@ func (p *Pipeline) run(ctx context.Context, job Job, rec fileRecord, log *slog.L
 	if !pol.AllowsDetected(d.Type) {
 		return reject("none", size, sum, verdict.TypeNotAllowed)
 	}
-	if rec.DeclaredType != nil && *rec.DeclaredType != "" && *rec.DeclaredType != d.Type &&
+	if rec.DeclaredType != nil && *rec.DeclaredType != "" && !detect.DeclaredMatches(*rec.DeclaredType, d.Type) &&
 		pol.OnDeclaredTypeMismatch == "reject" {
 		return reject("none", size, sum, verdict.TypeDeclaredMismatch)
 	}

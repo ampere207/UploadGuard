@@ -3,6 +3,7 @@ package detect
 import (
 	"bytes"
 	"encoding/binary"
+	"hash/crc32"
 	"slices"
 	"testing"
 	"time"
@@ -40,7 +41,11 @@ func TestDetect(t *testing.T) {
 		{"png trailing data", cat(png, []byte("xx")), Limits{}, TypePNG, verdict.TypeAmbiguous},
 		{"png bad crc", flipCRC(png), Limits{}, TypePNG, verdict.ImgCorrupt},
 		{"png appended zip", tf.AppendZIP(png), Limits{}, TypePNG, verdict.TypeAmbiguous},
-		{"png with html in tail", cat(png[:len(png)-12], []byte("<SCRIPT>"), png[len(png)-12:]), Limits{}, TypePNG, verdict.TypeAmbiguous},
+		{"png bytes inserted between chunks", cat(png[:len(png)-12], []byte("<SCRIPT>"), png[len(png)-12:]), Limits{}, TypePNG, verdict.ImgCorrupt},
+		{"png tEXt chunk with markup", insertChunk(png, "tEXt", []byte("Comment\x00<SCRIPT>alert('ug-test')</script>")), Limits{}, TypePNG, verdict.TypeAmbiguous},
+		{"png IDAT data containing <svg (pixel data, not markup)", insertChunk(png, "IDAT", []byte("xx<svg<html<script")), Limits{}, TypePNG, ""},
+		{"png with zip hidden in a chunk (EOCD reaches EOF)", zipInChunk(png), Limits{}, TypePNG, verdict.TypeAmbiguous},
+		{"jpeg COM segment with html", cat(jpg[:2], []byte{0xFF, 0xFE, 0x00, 0x1C}, []byte("<html><body>ug-test</body>"), jpg[2:]), Limits{}, TypeJPEG, verdict.TypeAmbiguous},
 		{"png signature only", png[:8], Limits{}, TypePNG, verdict.ImgCorrupt},
 		{"jpeg valid", jpg, Limits{}, TypeJPEG, ""},
 		{"jpeg truncated", jpg[:len(jpg)-10], Limits{}, TypeJPEG, verdict.ImgCorrupt},
@@ -85,6 +90,25 @@ func TestDetect(t *testing.T) {
 			}
 		})
 	}
+}
+
+// insertChunk adds a chunk (correct CRC) just before IEND.
+func insertChunk(png []byte, typ string, data []byte) []byte {
+	c := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
+	c = append(c, typ...)
+	c = append(c, data...)
+	c = binary.BigEndian.AppendUint32(c, crc32.ChecksumIEEE(append([]byte(typ), data...)))
+	return cat(png[:len(png)-12], c, png[len(png)-12:])
+}
+
+// zipInChunk hides a ZIP in an ancillary chunk and sizes the EOCD comment so that it
+// ends exactly at EOF (covering the chunk CRC and IEND): a ZIP reader accepts the file.
+func zipInChunk(png []byte) []byte {
+	z := tf.ZIP([2]string{"x.txt", "ug-test"})
+	z = z[:len(z)-2]     // drop the zero comment length
+	z = append(z, 16, 0) // comment = CRC (4) + IEND chunk (12)
+	data := z
+	return insertChunk(png, "zzZz", data)
 }
 
 func checkResult(t *testing.T, r Result) {
@@ -134,4 +158,26 @@ func FuzzPNGWalk(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestDeclaredMatches(t *testing.T) {
+	cases := []struct {
+		declared, detected string
+		want               bool
+	}{
+		{"image/png", TypePNG, true},
+		{"IMAGE/PNG", TypePNG, true},
+		{"text/csv; charset=utf-8", TypeText, true},
+		{"text/markdown", TypeText, true},
+		{"text/plain", TypeText, true},
+		{"text/html", TypeText, false},
+		{"image/jpeg", TypePNG, false},
+		{"text/csv", TypePNG, false},
+		{"", TypePNG, false},
+	}
+	for _, c := range cases {
+		if got := DeclaredMatches(c.declared, c.detected); got != c.want {
+			t.Errorf("DeclaredMatches(%q, %q) = %v", c.declared, c.detected, got)
+		}
+	}
 }
