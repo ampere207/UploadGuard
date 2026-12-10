@@ -12,7 +12,9 @@ import (
 	"bufio"
 	"bytes"
 	"compress/flate"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"path"
@@ -23,6 +25,8 @@ import (
 
 	"github.com/ampere207/uploadguard/internal/detect"
 	imgh "github.com/ampere207/uploadguard/internal/handlers/image"
+	texth "github.com/ampere207/uploadguard/internal/handlers/text"
+	"github.com/ampere207/uploadguard/internal/ingest"
 	"github.com/ampere207/uploadguard/internal/verdict"
 )
 
@@ -40,14 +44,16 @@ const (
 
 // Config combines the policy's archive block with what child handlers need.
 type Config struct {
-	MaxDepth     int          `json:"max_depth"`
-	MaxEntries   int          `json:"max_entries"`
-	MaxTotal     int64        `json:"max_total_uncompressed"`
-	MaxEntry     int64        `json:"max_entry_uncompressed"`
-	MaxRatio     int          `json:"max_ratio"`
-	Mode         string       `json:"mode"` // strict | drop_disallowed
-	AllowedTypes []string     `json:"allowed_types"`
-	Image        *imgh.Config `json:"image,omitempty"`
+	MaxDepth     int            `json:"max_depth"`
+	MaxEntries   int            `json:"max_entries"`
+	MaxTotal     int64          `json:"max_total_uncompressed"`
+	MaxEntry     int64          `json:"max_entry_uncompressed"`
+	MaxRatio     int            `json:"max_ratio"`
+	Mode         string         `json:"mode"` // strict | drop_disallowed
+	AllowedTypes []string       `json:"allowed_types"`
+	Image        *imgh.Config   `json:"image,omitempty"`
+	Text         *texth.Config  `json:"text,omitempty"`   // canonicalize text entries (ai_ingest)
+	Ingest       *ingest.Config `json:"ingest,omitempty"` // build a combined envelope
 }
 
 // Validate rejects unusable configs.
@@ -78,6 +84,12 @@ type kept struct {
 
 // Process validates the archive and writes a canonical re-pack to out.
 func Process(c Config, in io.ReaderAt, size int64, out io.Writer) verdict.Result {
+	return ProcessWithEnvelope(c, in, size, out, nil)
+}
+
+// ProcessWithEnvelope also writes a combined Ingest Envelope candidate to env (text
+// entries become archive_entry segments) when env is non-nil and c.Ingest is set.
+func ProcessWithEnvelope(c Config, in io.ReaderAt, size int64, out, env io.Writer) verdict.Result {
 	if err := c.Validate(); err != nil {
 		return verdict.Reject(verdict.SysInfra)
 	}
@@ -108,6 +120,10 @@ func Process(c Config, in io.ReaderAt, size int64, out io.Writer) verdict.Result
 	}
 
 	removed := map[string]int{}
+	var eb *ingest.Builder
+	if env != nil && c.Ingest != nil {
+		eb = ingest.NewBuilder(*c.Ingest, map[string]any{"detected_type": detect.TypeZIP})
+	}
 	var dropCodes []verdict.ReasonCode
 	var keep []kept
 	var total, totalC int64
@@ -142,6 +158,10 @@ func Process(c Config, in io.ReaderAt, size int64, out io.Writer) verdict.Result
 			}
 		}
 		keep = append(keep, kept{name: canonicalName(e.name, res.OutputType), data: out})
+		if eb != nil && (res.OutputType == detect.TypeText || res.OutputType == detect.TypeCSV) {
+			name := ingest.Normalize(e.name, true, ingest.Stripped{})
+			eb.AddText(fmt.Sprintf("entry%d", len(keep)), "archive_entry", map[string]any{"entry": name}, string(out))
+		}
 	}
 	if len(keep) == 0 {
 		if len(dropCodes) == 0 {
@@ -152,6 +172,18 @@ func Process(c Config, in io.ReaderAt, size int64, out io.Writer) verdict.Result
 	dedupeNames(keep)
 	if err := writeCanonical(out, keep); err != nil {
 		return verdict.Reject(verdict.SbxInvalidResult)
+	}
+	if eb != nil {
+		for cat, n := range removed {
+			eb.AddRemoved(ingest.Removed{Category: cat, Count: n}, false)
+		}
+		raw, err := json.Marshal(eb.Finish())
+		if err != nil {
+			return verdict.Reject(verdict.SysInfra)
+		}
+		if _, err := env.Write(raw); err != nil {
+			return verdict.Reject(verdict.SbxInvalidResult)
+		}
 	}
 	res := verdict.Result{Verdict: verdict.Clean, Reasons: []verdict.ReasonCode{}, OutputType: detect.TypeZIP,
 		Stats: verdict.Stats{Entries: len(keep), Bytes: size}}
@@ -182,6 +214,16 @@ func (c Config) child(data []byte) ([]byte, verdict.ReasonCode, string, verdict.
 	if !slices.Contains(c.AllowedTypes, d.Type) && !(d.Type == detect.TypeText && slices.ContainsFunc(
 		[]string{detect.TypeText, detect.TypeCSV, detect.TypeMarkdown}, func(t string) bool { return slices.Contains(c.AllowedTypes, t) })) {
 		return nil, verdict.TypeNotAllowed, "disallowed_type", verdict.Result{}
+	}
+	if d.Type == detect.TypeText && c.Text != nil {
+		tc := *c.Text
+		tc.Envelope = false
+		var buf bytes.Buffer
+		res, _ := texth.Process(tc, bytes.NewReader(data), int64(len(data)), []io.Writer{&buf})
+		if res.Verdict == verdict.Rejected {
+			return nil, res.Reasons[0], "invalid_entry", verdict.Result{}
+		}
+		return buf.Bytes(), "", "", res
 	}
 	if !slices.Contains(imgh.Types, d.Type) || c.Image == nil {
 		return nil, verdict.TypeNoHandler, "unsupported_type", verdict.Result{}
@@ -227,7 +269,7 @@ func inflate(r io.ReaderAt, e *entry, limit int64) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-var extFor = map[string]string{detect.TypePNG: ".png", detect.TypeJPEG: ".jpg"}
+var extFor = map[string]string{detect.TypePNG: ".png", detect.TypeJPEG: ".jpg", detect.TypeText: ".txt", detect.TypeCSV: ".csv"}
 
 // canonicalName keeps the validated directory path and base name, replacing the
 // extension with the canonical output's.
@@ -305,9 +347,13 @@ func Verify(c Config, in io.ReaderAt, size int64) error {
 		if total += int64(len(data)); total > c.MaxTotal {
 			return errors.New("total size over budget")
 		}
-		d := detect.Detect(bytes.NewReader(data), int64(len(data)), detect.Limits{MaxBytes: c.MaxEntry})
-		if !d.OK() || extFor[d.Type] == "" || path.Ext(e.name) != extFor[d.Type] || !slices.Contains(c.AllowedTypes, d.Type) {
-			return errors.New("entry is not a canonical allowed image")
+		d := detect.Detect(bytes.NewReader(data), int64(len(data)), detect.Limits{MaxBytes: c.MaxEntry, MaxLineBytes: int(c.MaxEntry)})
+		ext := path.Ext(e.name)
+		switch {
+		case d.OK() && d.Type == detect.TypeText && c.Text != nil && (ext == ".txt" || ext == ".csv"):
+		case d.OK() && extFor[d.Type] != "" && ext == extFor[d.Type] && slices.Contains(c.AllowedTypes, d.Type):
+		default:
+			return errors.New("entry is not a canonical allowed image or text")
 		}
 	}
 	return nil

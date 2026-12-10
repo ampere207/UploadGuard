@@ -8,6 +8,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -15,6 +16,8 @@ import (
 	"image/gif"
 	"image/jpeg"
 	"image/png"
+	"sort"
+	"strings"
 )
 
 func img(w, h int) *image.NRGBA {
@@ -119,5 +122,77 @@ func PixelBombPNG(w, h uint32) []byte {
 func LargeGrayPNG(w, h int) []byte {
 	var b bytes.Buffer
 	_ = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&b, image.NewGray(image.Rect(0, 0, w, h)))
+	return b.Bytes()
+}
+
+// OOXML namespaces used by the builders below.
+const (
+	wNS = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"`
+	sNS = `xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"`
+)
+
+// DOCXBody builds a DOCX whose word/document.xml body is bodyXML (WordprocessingML
+// paragraphs). extra adds or overrides parts (name → content).
+func DOCXBody(bodyXML string, extra map[string]string) []byte {
+	parts := map[string]string{
+		"[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+		"_rels/.rels":         `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`,
+		"word/document.xml":   `<?xml version="1.0" encoding="UTF-8"?><w:document ` + wNS + `><w:body>` + bodyXML + `</w:body></w:document>`,
+	}
+	for k, v := range extra {
+		parts[k] = v
+	}
+	return zipParts(parts)
+}
+
+// XLSXSheets builds an XLSX with the given sheets (name, state, sheetData XML) and
+// shared strings.
+func XLSXSheets(shared []string, sheets [][3]string, extra map[string]string) []byte {
+	var wb, rels, ct, sst strings.Builder
+	wb.WriteString(`<?xml version="1.0" encoding="UTF-8"?><workbook ` + sNS + `><sheets>`)
+	rels.WriteString(`<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`)
+	ct.WriteString(`<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/>`)
+	parts := map[string]string{}
+	for i, s := range sheets {
+		state := ""
+		if s[1] != "" {
+			state = ` state="` + s[1] + `"`
+		}
+		fmt.Fprintf(&wb, `<sheet name="%s" sheetId="%d"%s r:id="rId%d"/>`, s[0], i+1, state, i+1)
+		fmt.Fprintf(&rels, `<Relationship Id="rId%d" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet%d.xml"/>`, i+1, i+1)
+		parts[fmt.Sprintf("xl/worksheets/sheet%d.xml", i+1)] = `<?xml version="1.0" encoding="UTF-8"?><worksheet ` + sNS + `>` + s[2] + `</worksheet>`
+	}
+	wb.WriteString(`</sheets></workbook>`)
+	rels.WriteString(`</Relationships>`)
+	ct.WriteString(`</Types>`)
+	sst.WriteString(`<?xml version="1.0" encoding="UTF-8"?><sst ` + sNS + `>`)
+	for _, s := range shared {
+		sst.WriteString(`<si><t>` + s + `</t></si>`)
+	}
+	sst.WriteString(`</sst>`)
+	parts["[Content_Types].xml"] = ct.String()
+	parts["_rels/.rels"] = `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`
+	parts["xl/workbook.xml"] = wb.String()
+	parts["xl/_rels/workbook.xml.rels"] = rels.String()
+	parts["xl/sharedStrings.xml"] = sst.String()
+	for k, v := range extra {
+		parts[k] = v
+	}
+	return zipParts(parts)
+}
+
+func zipParts(parts map[string]string) []byte {
+	names := make([]string, 0, len(parts))
+	for n := range parts {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	for _, n := range names {
+		f, _ := w.Create(n)
+		_, _ = f.Write([]byte(parts[n]))
+	}
+	_ = w.Close()
 	return b.Bytes()
 }
