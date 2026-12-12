@@ -65,7 +65,7 @@ Resource-exhaustion results (`make test-sandbox`):
 | Services | 5 binaries: `ug-api`, `ug-orchestrator`, `ug-worker`, `ug-serve`, `ugctl` |
 | Formats with CDR | PNG, JPEG, GIF, WebP, SVG, PDF, ZIP, DOCX, XLSX, TXT, CSV, Markdown |
 | Sandbox layers | 7 namespaces, cgroup v2, rlimits, `no_new_privs`, Landlock, seccomp-BPF (TSYNC) |
-| Sandbox self-test | 21 canary probes (plus per-tool exec probes) at startup and every 10 minutes; jobs refused on any failure |
+| Sandbox self-test | 20 canary probe types, 24 checks per run (exec probes repeat for each of 3 native tools), at startup and every 10 minutes; jobs refused on any failure |
 | Stable reason codes | 43, across `TYPE`, `IMG`, `SVG`, `PDF`, `ZIP`, `OOXML`, `TXT`, `AI`, `SBX`, `SIZE` |
 | Fuzz targets | 11 (detector, every handler, envelope, TB3 validator) |
 | Evaluation corpus | 304 deterministic files: 240 benign + 64 adversarial, 26 categories |
@@ -187,7 +187,7 @@ internal/
   handlers/     image · svg · pdf · archive · ooxml · text (CDR)
   ingest/       AI Ingest Envelope, Unicode, hidden content, risk scoring
   verdict/      verdicts, reason codes, TB3 result validation
-  api/ auth/ ratelimit/ storage/ queue/ jobs/ serve/ webhook/ audit/
+  api/ auth/ ratelimit/ storage/ queue/ jobs/ serve/ audit/
 policies/       media · document · ai_ingest profiles (YAML, versioned)
 eval/           corpus generator + manifest, runner, oracle, resource tests, report
 deploy/         docker-compose, migrations, MinIO IAM policies, seccomp/AppArmor
