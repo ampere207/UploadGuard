@@ -10,3 +10,6 @@
 /eval/corpus/benign/local/
 /eval/report/results.json
 /eval/.run/
+
+# Local study notes (never committed)
+/.study-notes/
